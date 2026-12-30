@@ -21,11 +21,44 @@
 #include "oxygen/engine/EngineMain.h"
 #include "oxygen/helper/FileHelper.h"
 #include "oxygen/helper/Utils.h"
+#include "oxygen/network/netplay/NetplayManager.h"
+#include "oxygen/network/netplay/NetplayHost.h"
+#include "oxygen/network/netplay/NetplayClient.h"
 
 
 namespace
 {
 	static constexpr int BACK = 0xffff;
+
+	static constexpr uint32 MP_OPT_NICK     = 0x2001;
+	static constexpr uint32 MP_OPT_ROOM     = 0x2002;
+	static constexpr uint32 MP_HOST_SERVER  = 0x2010;
+	static constexpr uint32 MP_JOIN_SERVER  = 0x2011;
+	static constexpr uint32 MP_HOST_DIRECT  = 0x2012;
+	static constexpr uint32 MP_JOIN_DIRECT  = 0x2013;
+	static constexpr uint32 MP_DISCONNECT   = 0x2014;
+
+	static constexpr uint16 MP_DEFAULT_PORT = 28840;
+	static const char* MP_DEFAULT_HOST_IP = "192.168.0.10";
+
+	static const char* MP_ROOM_CODES[] = {
+		"SALA-MP-01",
+		"SALA-02",
+		"SALA-03",
+		"SALA-04",
+		"SALA-05"
+	};
+	static constexpr int MP_ROOM_CODE_COUNT = 5;
+
+	static const char* MP_NICK_PRESETS[] = {
+		"Player",
+		"Sonic",
+		"Tails",
+		"Knuckles",
+		"Amy",
+		"Shadow"
+	};
+	static constexpr int MP_NICK_PRESET_COUNT = 6;
 
 	bool showExtrasMenuTabContent(int tabIndex)
 	{
@@ -51,9 +84,10 @@ ExtrasMenu::ExtrasMenu(MenuBackground& menuBackground) :
 	mTabMenuEntries.addEntry("", 0)
 					.addOption("EXTRAS",	   Tab::Id::EXTRAS)
 					.addOption("SECRETS",	   Tab::Id::SECRETS)
-					.addOption("ACHIEVEMENTS", Tab::Id::ACHIEVEMENTS);
+					.addOption("ACHIEVEMENTS", Tab::Id::ACHIEVEMENTS)
+					.addOption("MULTIPLAYER",  Tab::Id::MULTIPLAYER);
 
-	for (int i = 0; i < 3; ++i)
+	for (int i = 0; i < 4; ++i)
 	{
 		GameMenuEntries& entries = mTabs[i].mMenuEntries;
 		entries.reserve(20);
@@ -112,7 +146,6 @@ void ExtrasMenu::onFadeIn()
 			if (!secret.mShownInMenu)
 				continue;
 
-			// Only certain secrets produce an extra
 			if (secret.mType == SharedDatabase::Secret::SECRET_COMPETITION_MODE ||
 				secret.mType == SharedDatabase::Secret::SECRET_BLUE_SPHERE ||
 				secret.mType == SharedDatabase::Secret::SECRET_LEVELSELECT)
@@ -127,7 +160,7 @@ void ExtrasMenu::onFadeIn()
 		entries.addEntry("Back", BACK);
 	}
 
-	// Rebuild secrets, because hidden secrets may have been added
+	// Rebuild secrets
 	{
 		GameMenuEntries& entries = mTabs[1].mMenuEntries;
 		entries.resize(1);
@@ -136,7 +169,7 @@ void ExtrasMenu::onFadeIn()
 		{
 			if (!secret.mShownInMenu)
 				continue;
-			if (!secret.mSerialized)	// Excludes the Competition Mode secret, which is not a secret at all actually
+			if (!secret.mSerialized)
 				continue;
 			if (secret.mHiddenUntilUnlocked && !PlayerProgress::instance().mUnlocks.isSecretUnlocked(secret.mType))
 				continue;
@@ -147,7 +180,7 @@ void ExtrasMenu::onFadeIn()
 		entries.addEntry("Back", BACK);
 	}
 
-	// Rebuild achievements, because their order (but not their number) can change over time
+	// Rebuild achievements
 	{
 		GameMenuEntries& entries = mTabs[2].mMenuEntries;
 		entries.resize(1);
@@ -167,10 +200,13 @@ void ExtrasMenu::onFadeIn()
 		entries.addEntry("Back", BACK);
 	}
 
+	// Rebuild multiplayer tab
+	rebuildMultiplayerTab();
+
 	mMenuBackground->showPreview(false, false);
 	mMenuBackground->startTransition(MenuBackground::Target::BLUE);
 
-	for (size_t k = 0; k < 3; ++k)
+	for (size_t k = 0; k < 4; ++k)
 	{
 		for (size_t i = 0; i < mTabs[k].mMenuEntries.size(); ++i)
 		{
@@ -179,6 +215,147 @@ void ExtrasMenu::onFadeIn()
 	}
 
 	AudioOut::instance().setMenuMusic(0x2f);
+}
+
+void ExtrasMenu::rebuildMultiplayerTab()
+{
+	GameMenuEntries& entries = mTabs[Tab::Id::MULTIPLAYER].mMenuEntries;
+	entries.resize(1);
+
+	GameMenuEntry& nickEntry = entries.addEntry("NICKNAME:", MP_OPT_NICK);
+	for (int i = 0; i < MP_NICK_PRESET_COUNT; ++i)
+		nickEntry.addOption(MP_NICK_PRESETS[i], static_cast<uint32>(i));
+	nickEntry.mSelectedIndex = mSelectedNickIndex;
+
+	GameMenuEntry& roomEntry = entries.addEntry("SALA:", MP_OPT_ROOM);
+	for (int i = 0; i < MP_ROOM_CODE_COUNT; ++i)
+		roomEntry.addOption(MP_ROOM_CODES[i], static_cast<uint32>(i));
+	roomEntry.mSelectedIndex = mSelectedRoomIndex;
+
+	entries.addEntry("CRIAR SALA (SERVIDOR)", MP_HOST_SERVER);
+	entries.addEntry("ENTRAR NA SALA (SERVIDOR)", MP_JOIN_SERVER);
+	entries.addEntry("CRIAR SALA (WI-FI / LAN)", MP_HOST_DIRECT);
+	entries.addEntry("ENTRAR (WI-FI / IP FIXO)", MP_JOIN_DIRECT);
+	entries.addEntry("DESCONECTAR", MP_DISCONNECT);
+	entries.addEntry("Back", BACK);
+}
+
+std::string ExtrasMenu::getSelectedRoomCode() const
+{
+	if (mSelectedRoomIndex >= 0 && mSelectedRoomIndex < MP_ROOM_CODE_COUNT)
+		return MP_ROOM_CODES[mSelectedRoomIndex];
+	return MP_ROOM_CODES[0];
+}
+
+std::string ExtrasMenu::getSelectedNickname() const
+{
+	if (mSelectedNickIndex >= 0 && mSelectedNickIndex < MP_NICK_PRESET_COUNT)
+		return MP_NICK_PRESETS[mSelectedNickIndex];
+	return MP_NICK_PRESETS[0];
+}
+
+void ExtrasMenu::handleMultiplayerAction(uint32 actionId)
+{
+	NetplayManager& netplay = NetplayManager::instance();
+	const std::string roomCode = getSelectedRoomCode();
+	const std::string nickname = getSelectedNickname();
+
+	switch (actionId)
+	{
+		case MP_HOST_SERVER:
+		{
+			if (netplay.setupAsHost(false, MP_DEFAULT_PORT))
+			{
+				if (NetplayHost* host = netplay.getNetplayHost())
+				{
+					host->setRoomCode(roomCode);
+					host->setLocalNickname(nickname);
+					host->registerAtServer();
+				}
+				mMpStatusText = "Sala aberta: " + roomCode;
+				playMenuSound(0x63);
+			}
+			else
+			{
+				mMpStatusText = "Erro ao abrir porta UDP";
+				playMenuSound(0xb2);
+			}
+			break;
+		}
+
+		case MP_JOIN_SERVER:
+		{
+			netplay.startJoinViaServer();
+			if (NetplayClient* client = netplay.getNetplayClient())
+			{
+				client->setRoomCode(roomCode);
+				client->setLocalNickname(nickname);
+				mMpStatusText = "Entrando na sala: " + roomCode;
+				playMenuSound(0x63);
+			}
+			else
+			{
+				mMpStatusText = "Erro ao iniciar cliente";
+				playMenuSound(0xb2);
+			}
+			break;
+		}
+
+		case MP_HOST_DIRECT:
+		{
+			if (netplay.setupAsHost(false, MP_DEFAULT_PORT))
+			{
+				if (NetplayHost* host = netplay.getNetplayHost())
+				{
+					host->setRoomCode(roomCode);
+					host->setLocalNickname(nickname);
+				}
+				mMpStatusText = "LAN aberta na porta " + std::to_string(MP_DEFAULT_PORT);
+				playMenuSound(0x63);
+			}
+			else
+			{
+				mMpStatusText = "Erro ao abrir LAN";
+				playMenuSound(0xb2);
+			}
+			break;
+		}
+
+		case MP_JOIN_DIRECT:
+		{
+			netplay.startJoinDirect(MP_DEFAULT_HOST_IP, MP_DEFAULT_PORT);
+			if (NetplayClient* client = netplay.getNetplayClient())
+			{
+				client->setRoomCode(roomCode);
+				client->setLocalNickname(nickname);
+				mMpStatusText = std::string("Conectando em ") + MP_DEFAULT_HOST_IP;
+				playMenuSound(0x63);
+			}
+			else
+			{
+				mMpStatusText = "Erro ao conectar por IP";
+				playMenuSound(0xb2);
+			}
+			break;
+		}
+
+		case MP_DISCONNECT:
+		{
+			netplay.closeConnections();
+			mMpStatusText = "Desconectado";
+			playMenuSound(0xad);
+			break;
+		}
+
+		case BACK:
+		{
+			goBack();
+			break;
+		}
+
+		default:
+			break;
+	}
 }
 
 bool ExtrasMenu::canBeRemoved()
@@ -211,12 +388,10 @@ void ExtrasMenu::update(float timeElapsed)
 
 		if (mActiveMenu == &mTabMenuEntries && (keys.Down.justPressedOrRepeat() || keys.Up.justPressedOrRepeat()) && showExtrasMenuTabContent((int)mActiveTab))
 		{
-			// Switch from title to tab content
 			mActiveMenu = &mTabs[mActiveTab].mMenuEntries;
 			mActiveMenu->mSelectedEntryIndex = 0;
 		}
 
-		// Update menu entries
 		const GameMenuEntries::UpdateResult result = mActiveMenu->update();
 		if (result != GameMenuEntries::UpdateResult::NONE)
 		{
@@ -226,13 +401,21 @@ void ExtrasMenu::update(float timeElapsed)
 				mActiveTab = mTabMenuEntries[0].mSelectedIndex;
 				playMenuSound(0xb7);
 			}
+			else if (result == GameMenuEntries::UpdateResult::OPTION_CHANGED && mActiveTab == Tab::Id::MULTIPLAYER)
+			{
+				const GameMenuEntry& changed = mTabs[Tab::Id::MULTIPLAYER].mMenuEntries.selected();
+				if (changed.mData == MP_OPT_NICK)
+					mSelectedNickIndex = static_cast<int>(changed.mSelectedIndex);
+				else if (changed.mData == MP_OPT_ROOM)
+					mSelectedRoomIndex = static_cast<int>(changed.mSelectedIndex);
+				playMenuSound(0xb7);
+			}
 			else
 			{
 				playMenuSound(0x5b);
 
 				if (result == GameMenuEntries::UpdateResult::ENTRY_CHANGED && mActiveMenu != &mTabMenuEntries && mActiveMenu->mSelectedEntryIndex == 0)
 				{
-					// Switch from tab content to title
 					mActiveMenu = &mTabMenuEntries;
 				}
 			}
@@ -274,7 +457,11 @@ void ExtrasMenu::update(float timeElapsed)
 			{
 				Tab& tab = mTabs[mActiveTab];
 				const GameMenuEntry& selectedEntry = tab.mMenuEntries.selected();
-				if (mActiveTab == 0 &&
+				if (mActiveTab == Tab::Id::MULTIPLAYER)
+				{
+					handleMultiplayerAction(selectedEntry.mData);
+				}
+				else if (mActiveTab == 0 &&
 					PlayerProgress::instance().mUnlocks.isSecretUnlocked(selectedEntry.mData) &&
 					(selectedEntry.mData == SharedDatabase::Secret::SECRET_COMPETITION_MODE ||
 					 selectedEntry.mData == SharedDatabase::Secret::SECRET_BLUE_SPHERE ||
@@ -293,7 +480,7 @@ void ExtrasMenu::update(float timeElapsed)
 	}
 
 	// Update animation
-	for (size_t k = 0; k < 3; ++k)
+	for (size_t k = 0; k < 4; ++k)
 	{
 		const float maxStep = timeElapsed * 10.0f;
 		for (size_t i = 0; i < mTabs[k].mMenuEntries.size(); ++i)
@@ -303,10 +490,8 @@ void ExtrasMenu::update(float timeElapsed)
 		}
 	}
 
-	// Scrolling
 	mScrolling.update(timeElapsed);
 
-	// Fading in/out
 	if (mState == State::APPEAR)
 	{
 		if (updateFadeIn(timeElapsed * 6.0f))
@@ -390,6 +575,48 @@ void ExtrasMenu::render()
 			continue;
 		}
 
+		if (tabIndex == Tab::Id::MULTIPLAYER)
+		{
+			NetplayManager& netplay = NetplayManager::instance();
+			const NetplayHost* host = netplay.getNetplayHost();
+			const NetplayClient* client = netplay.getNetplayClient();
+
+			std::string liveStatus = mMpStatusText;
+			std::string detailLine = std::string("IP LAN: ") + MP_DEFAULT_HOST_IP + ":" + std::to_string(MP_DEFAULT_PORT);
+
+			if (host != nullptr)
+			{
+				switch (host->getHostState())
+				{
+					case NetplayHost::HostState::CONNECT_TO_SERVER: liveStatus = "Host: conectando ao servidor..."; break;
+					case NetplayHost::HostState::REGISTERED:        liveStatus = "Host: aguardando jogadores"; break;
+					case NetplayHost::HostState::GAME_RUNNING:      liveStatus = "Host: em partida"; break;
+					case NetplayHost::HostState::FAILED:            liveStatus = "Host: falha na conexao"; break;
+					default: break;
+				}
+				detailLine = "Jogadores: " + std::to_string(host->getPlayerConnections().size() + 1) + "/4  |  Sala: " + getSelectedRoomCode();
+			}
+			else if (client != nullptr)
+			{
+				switch (client->getState())
+				{
+					case NetplayClient::State::CONNECT_TO_SERVER: liveStatus = "Cliente: conectando ao servidor..."; break;
+					case NetplayClient::State::REGISTERED:        liveStatus = "Cliente: procurando host..."; break;
+					case NetplayClient::State::CONNECT_TO_HOST:   liveStatus = "Cliente: conectando ao host..."; break;
+					case NetplayClient::State::CONNECTED:         liveStatus = "Cliente: conectado ao host!"; break;
+					case NetplayClient::State::GAME_RUNNING:      liveStatus = "Cliente: em partida"; break;
+					case NetplayClient::State::FAILED:            liveStatus = "Cliente: falha na conexao"; break;
+					default: break;
+				}
+				detailLine = "Ping(f): " + std::to_string(client->getCurrentLatency()) + "  |  Sala: " + getSelectedRoomCode();
+			}
+
+			drawer.printText(global::mSonicFontB, Vec2i(baseX, py + 4), "NETPLAY 4 JOGADORES", 5, Color(0.55f, 0.8f, 1.0f, tabAlpha));
+			drawer.printText(global::mOxyfontTiny, Vec2i(baseX, py + 17), liveStatus, 5, Color(0.95f, 0.95f, 0.7f, tabAlpha));
+			drawer.printText(global::mOxyfontTiny, Vec2i(baseX, py + 28), detailLine, 5, Color(0.8f, 0.85f, 0.95f, tabAlpha));
+			py += 44;
+		}
+
 		for (size_t line = 1; line < tab.mMenuEntries.size(); ++line)
 		{
 			const auto& entry = tab.mMenuEntries[line];
@@ -406,9 +633,23 @@ void ExtrasMenu::render()
 				drawer.printText(global::mOxyfontRegular, Recti(baseX, py, 0, 10), entry.mText, 5, color);
 				py += 16;
 			}
+			else if (tabIndex == Tab::Id::MULTIPLAYER)
+			{
+				if (!entry.mOptions.empty())
+				{
+					const size_t optIdx = (entry.mSelectedIndex < entry.mOptions.size()) ? entry.mSelectedIndex : 0;
+					const std::string& optText = entry.mOptions[optIdx].mText;
+					const std::string label = entry.mText + "  < " + optText + " >";
+					drawer.printText(global::mOxyfontRegular, Recti(baseX, py, 0, 10), label, 5, color);
+				}
+				else
+				{
+					drawer.printText(global::mOxyfontRegular, Recti(baseX, py, 0, 10), entry.mText, 5, color);
+				}
+				py += 18;
+			}
 			else if (tabIndex == Tab::Id::EXTRAS)
 			{
-				// Extras
 				const SharedDatabase::Secret* secret = SharedDatabase::getSecret(entry.mData);
 				RMX_ASSERT(nullptr != secret, "Invalid secret ID");
 
@@ -416,7 +657,6 @@ void ExtrasMenu::render()
 				const int localStartY = py;
 				const int px = baseX + roundToInt(interpolate(12.0f, 0.0f, entry.mAnimation.mHighlight));
 
-				// Background
 				DrawerTexture& frameTexture = global::mAchievementsFrame;
 				DrawerTexture& secretImage = global::mSecretImage[secret->mType];
 				drawer.drawRect(Recti(px - 185, py, frameTexture.getWidth(), frameTexture.getHeight()), frameTexture, Color(1.0f, 1.0f, 1.0f, tabAlpha * 0.5f));
@@ -424,7 +664,6 @@ void ExtrasMenu::render()
 				drawer.drawRect(Recti(px - 183, py + 2, secretImage.getWidth(), secretImage.getHeight()), secretImage, Color(1.0f, 1.0f, 1.0f, tabAlpha));
 				py += 7;
 
-				// Title
 				String name(secret->mName);
 				name.upperCase();
 				drawer.printText(global::mSonicFontC, Recti(px - 103, py + 12, 0, 10), name, 1, color);
@@ -439,7 +678,6 @@ void ExtrasMenu::render()
 			}
 			else if (tabIndex == Tab::Id::SECRETS)
 			{
-				// Secrets
 				if (line == 1)
 				{
 					py += 15;
@@ -455,19 +693,16 @@ void ExtrasMenu::render()
 				const int localStartY = py;
 				const int px = baseX + roundToInt(interpolate(12.0f, 0.0f, entry.mAnimation.mHighlight));
 
-				// Background
 				DrawerTexture& frameTexture = global::mAchievementsFrame;
 				DrawerTexture& secretImage = isUnlocked ? global::mSecretImage[secret->mType] : global::mSecretImage[secret->mType | 0x80000000];
 				drawer.drawRect(Recti(px - 185, py, frameTexture.getWidth(), frameTexture.getHeight()), frameTexture, Color(1.0f, 1.0f, 1.0f, tabAlpha));
 				drawer.drawRect(Recti(px - 183, py + 2, secretImage.getWidth(), secretImage.getHeight()), secretImage, Color(1.0f, 1.0f, 1.0f, tabAlpha));
 				py += 7;
 
-				// Title
 				String name(isUnlocked ? secret->mName : "???");
 				name.upperCase();
 				drawer.printText(global::mOxyfontRegular, Recti(px - 110, py, 0, 10), name, 1, color);
 
-				// Description
 				const Color color2 = isSelected ? Color(1.0f, 1.0f, 0.6f, tabAlpha) : Color(0.9f, 0.9f, 0.9f, tabAlpha);
 				if (isUnlocked)
 				{
@@ -506,7 +741,6 @@ void ExtrasMenu::render()
 			}
 			else if (tabIndex == Tab::Id::ACHIEVEMENTS)
 			{
-				// Achievements
 				const SharedDatabase::Achievement* achievement = SharedDatabase::getAchievement(entry.mData);
 				RMX_ASSERT(nullptr != achievement, "Invalid achievement ID");
 				const bool isComplete = (PlayerProgress::instance().mAchievements.getAchievementState(entry.mData) != 0);
@@ -521,7 +755,6 @@ void ExtrasMenu::render()
 
 					if (line > 1)
 					{
-						// Refresh position for scrolling once after text, except if it was the first
 						currentAbsoluteY1 = py - startY;
 					}
 				}
@@ -530,19 +763,16 @@ void ExtrasMenu::render()
 				const int localStartY = py;
 				const int px = baseX + roundToInt(interpolate(12.0f, 0.0f, entry.mAnimation.mHighlight));
 
-				// Background
 				DrawerTexture& frameTexture = global::mAchievementsFrame;
 				DrawerTexture& achievementImage = global::mAchievementImage[achievement->mType | ((isSelected || isComplete) ? 0 : 0x80000000)];
 				drawer.drawRect(Recti(px - 185, py, frameTexture.getWidth(), frameTexture.getHeight()), frameTexture, Color(1.0f, 1.0f, 1.0f, tabAlpha));
 				drawer.drawRect(Recti(px - 183, py + 2, achievementImage.getWidth(), achievementImage.getHeight()), achievementImage, Color(1.0f, 1.0f, 1.0f, tabAlpha));
 				py += 7;
 
-				// Title
 				String name(achievement->mName);
 				name.upperCase();
 				drawer.printText(global::mOxyfontRegular, Recti(px - 110, py, 0, 10), name, 1, color);
 
-				// Description
 				{
 					std::vector<std::string_view>* textLines = nullptr;
 					{
@@ -590,7 +820,6 @@ void ExtrasMenu::render()
 
 	// Tab titles
 	{
-		// Title background
 		drawer.drawRect(Recti(anchorX - 200, -6, 400, 48), global::mOptionsTopBar, Color(1.0f, 1.0f, 1.0f, alpha));
 
 		int py = 4;
@@ -609,7 +838,6 @@ void ExtrasMenu::render()
 			arrowDistance += ((offset > 3) ? (6 - offset) : offset);
 		}
 
-		// Show all tab titles
 		for (size_t k = 0; k < entry.mOptions.size(); ++k)
 		{
 			const Color color2 = (k == entry.mSelectedIndex) ? color : Color(0.9f, 0.9f, 0.9f, alpha * 0.8f);
@@ -631,15 +859,11 @@ void ExtrasMenu::render()
 		}
 	}
 
-	// TEST
-	//drawer.drawRect(Recti(0, startY + mCurrentSelectionY1, 400, mCurrentSelectionY2 - mCurrentSelectionY1), Color(0x80000000));
-
 	drawer.performRendering();
 }
 
 void ExtrasMenu::startCompetitionMode()
 {
-	// Init simulation
 	Game::instance().startIntoCompetitionMode();
 	GameApp::instance().onStartGame();
 	mMenuBackground->setGameStartedMenu();
@@ -647,7 +871,6 @@ void ExtrasMenu::startCompetitionMode()
 
 void ExtrasMenu::startBlueSphere()
 {
-	// Init simulation
 	Game::instance().startIntoBlueSphere();
 	GameApp::instance().onStartGame();
 	mMenuBackground->setGameStartedMenu();
@@ -655,7 +878,6 @@ void ExtrasMenu::startBlueSphere()
 
 void ExtrasMenu::startLevelSelect()
 {
-	// Init simulation
 	Game::instance().startIntoLevelSelect();
 	GameApp::instance().onStartGame();
 	mMenuBackground->setGameStartedMenu();

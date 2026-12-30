@@ -45,6 +45,10 @@ private:
 	void startCompetitionMode();
 	void startBlueSphere();
 	void startLevelSelect();
+	void rebuildMultiplayerTab();
+	void handleMultiplayerAction(uint32 actionId);
+	std::string getSelectedRoomCode() const;
+	std::string getSelectedNickname() const;
 	void goBack();
 
 private:
@@ -58,11 +62,12 @@ private:
 		{
 			EXTRAS		 = 0,
 			SECRETS		 = 1,
-			ACHIEVEMENTS = 2
+			ACHIEVEMENTS = 2,
+			MULTIPLAYER  = 3
 		};
 		GameMenuEntries mMenuEntries;
 	};
-	Tab mTabs[3];
+	Tab mTabs[4];
 	size_t mActiveTab = 0;
 	float mActiveTabAnimated = 0.0f;
 	GameMenuEntries* mActiveMenu = &mTabMenuEntries;
@@ -74,4 +79,7 @@ private:
 
 	int mAchievementsCompleted = 0;
 	int mRightPressCounter = 0;
+	int mSelectedRoomIndex = 0;
+	int mSelectedNickIndex = 0;
+	std::string mMpStatusText = "Aguardando acao";
 };
