@@ -47,6 +47,7 @@ public:
 		uint32 mLastReceivedFrameNumber = 0;
 		uint16 mLastReceivedInput = 0;
 		int mCurrentLatency = 0;
+		std::string mNickname;
 	};
 
 	struct InputFrame
@@ -60,6 +61,12 @@ public:
 
 	inline HostState getHostState() const  { return mHostState; }
 	inline const std::vector<PlayerConnection*>& getPlayerConnections() const  { return mPlayerConnections; }
+
+	void setRoomCode(std::string_view roomCode);
+	void setLocalNickname(std::string_view nickname);
+	void setGameplayPaused(bool paused);
+	const std::string& getPlayerNickname(int playerIndex) const;
+	uint64 getSessionID() const { return mSessionID; }
 
 	void registerAtServer();
 
@@ -77,6 +84,9 @@ public:
 	uint32 getRegularInputChecksum(int& outFrameNumber) const;
 
 private:
+	uint8 findFreePlayerIndex() const;
+	uint64 computeSessionID() const;
+	void rebuildNicknameList(std::vector<std::string>& outNicknames) const;
 	void sendPunchthroughPacket(ConnectingPlayer& player);
 
 private:
@@ -85,6 +95,12 @@ private:
 	HostState mHostState = HostState::NONE;
 
 	network::RegisterForNetplayRequest mRegistrationRequest;
+	uint64 mSessionID = 0;
+	std::string mRoomCode = "SALA-MP-01";
+	std::string mLocalNickname = "Player";
+	std::string mPlayerNicknames[MAX_PLAYERS];
+	bool mIsPaused = false;
+	bool mNicknamesDirty = true;
 
 	std::vector<ConnectingPlayer> mConnectingPlayers;
 	std::vector<PlayerConnection*> mPlayerConnections;

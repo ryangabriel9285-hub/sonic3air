@@ -24,20 +24,51 @@ NetplayClient::NetplayClient(ConnectionManager& connectionManager, NetplayManage
 	mConnectionManager(connectionManager),
 	mNetplayManager(netplayManager)
 {
+	mRoomCode = "SALA-MP-01";
+	mLocalNickname = "Player";
 }
 
 NetplayClient::~NetplayClient()
 {
-	// TODO: Call this only if netplay game was actually active
-	EngineMain::getDelegate().onStopNetplayGame(false);
-
-	// TODO: This just destroys the connection, but doesn't tell the host about it
+	if (mState == State::GAME_RUNNING)
+	{
+		EngineMain::getDelegate().onStopNetplayGame(false);
+	}
 	mHostConnection.clear();
+}
+
+void NetplayClient::setRoomCode(std::string_view roomCode)
+{
+	mRoomCode = std::string(roomCode.substr(0, 32));
+}
+
+void NetplayClient::setLocalNickname(std::string_view nickname)
+{
+	mLocalNickname = std::string(nickname.substr(0, netplay_mp::MAX_NICKNAME_LENGTH));
+	if (mLocalNickname.empty())
+		mLocalNickname = "Player";
+	mNicknameDirty = true;
+}
+
+const std::string& NetplayClient::getPlayerNickname(int playerIndex) const
+{
+	static const std::string EMPTY_STRING;
+	if (playerIndex < 0 || playerIndex >= MAX_PLAYERS)
+		return EMPTY_STRING;
+	return mPlayerNicknames[playerIndex];
+}
+
+uint64 NetplayClient::computeSessionID() const
+{
+	std::string seed = "s3air-mp-room-" + mRoomCode;
+	uint64 hash = rmx::getMurmur2_64(seed);
+	if (hash == 0)
+		hash = 0x12345;
+	return hash;
 }
 
 void NetplayClient::joinViaServer()
 {
-	// Request game server connection
 	EngineServerClient::instance().connectToServer();
 	mState = State::CONNECT_TO_SERVER;
 }
@@ -56,19 +87,14 @@ void NetplayClient::updateConnection(float deltaSeconds)
 	{
 		case State::CONNECT_TO_SERVER:
 		{
-			// Keep requesting game server connection
 			engineServerClient.connectToServer();
 
-			// Wait until the server connection is established, server features were queried, and the game socket's external address was retrieved
 			if (!engineServerClient.hasReceivedServerFeatures() || mNetplayManager.getExternalAddressQuery().mOwnExternalIP.empty())
 				break;
 
-			// TODO: Why not check the server features?
-
-			// Register at game server
 			mRegistrationRequest = network::RegisterForNetplayRequest();
 			mRegistrationRequest.mQuery.mIsHost = false;
-			mRegistrationRequest.mQuery.mSessionID = 0x12345;	// TODO: This is just for testing and should be replaced by a random ID
+			mRegistrationRequest.mQuery.mSessionID = computeSessionID();
 			mRegistrationRequest.mQuery.mGameSocketExternalIP = mNetplayManager.getExternalAddressQuery().mOwnExternalIP;
 			mRegistrationRequest.mQuery.mGameSocketExternalPort = mNetplayManager.getExternalAddressQuery().mOwnExternalPort;
 			engineServerClient.getServerConnection().sendRequest(mRegistrationRequest);
@@ -79,7 +105,6 @@ void NetplayClient::updateConnection(float deltaSeconds)
 
 		case State::REGISTERED:
 		{
-			// Check registration
 			if (mRegistrationRequest.hasResponse())
 			{
 				if (!mRegistrationRequest.mResponse.mSuccess)
@@ -115,7 +140,6 @@ bool NetplayClient::onReceivedGameServerPacket(ReceivedPacketEvaluation& evaluat
 			if (!evaluation.readPacket(packet))
 				return false;
 
-			// Connect to the given address
 			mHostConnection.startConnectTo(mConnectionManager, SocketAddress(packet.mConnectToIP, packet.mConnectToPort));
 			mState = State::CONNECT_TO_HOST;
 			return true;
@@ -127,10 +151,10 @@ bool NetplayClient::onReceivedGameServerPacket(ReceivedPacketEvaluation& evaluat
 
 bool NetplayClient::canBeginNextFrame(uint32 frameNumber)
 {
-	// Don't proceed beyond the latest received frame number
+	if (mHostPaused)
+		return false;
 	if (frameNumber >= mNextFrameNumber)
 		return false;
-
 	return true;
 }
 
@@ -139,21 +163,34 @@ void NetplayClient::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 	if (mHostConnection.getState() != NetConnection::State::CONNECTED)
 		return;
 
-	// Get current input state and send it to the host
+	// Save redundant history of local inputs so Wi-Fi/4G packet loss doesn't drop button presses
+	mLocalInputHistory.push_back(controlsIn.getInputFromController(0));
+	while (mLocalInputHistory.size() > 6)
+		mLocalInputHistory.pop_front();
+
+	// Send recent inputs to host
 	{
 		PlayerInputIncrementPacket packet;
 		packet.mFrameNumber = frameNumber;
-		packet.mNumFrames = 1;
-		packet.mInputs.push_back(controlsIn.getInputFromController(0));
+		packet.mNumFrames = static_cast<uint8>(mLocalInputHistory.size());
+		packet.mPacketFlags = 0;
+		packet.mInputs.assign(mLocalInputHistory.begin(), mLocalInputHistory.end());
+
+		if (mNicknameDirty || frameNumber < 120 || (frameNumber % 120) == 0)
+		{
+			packet.mPacketFlags |= netplay_mp::FLAG_HAS_NICKNAMES;
+			packet.mPlayerNickname = mLocalNickname;
+			mNicknameDirty = false;
+		}
 
 		mHostConnection.sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
 	}
 
-	// Inject input from what we received from host
-	if (!mReceivedFrames.empty())
+	// Inject synchronized inputs received from host
+	if (!mReceivedFrames.empty() && mNextFrameNumber > frameNumber)
 	{
-		const int indexFromBack = mNextFrameNumber - frameNumber - 1;
-		if (indexFromBack >= 0 && indexFromBack < (int)mReceivedFrames.size())
+		const int indexFromBack = static_cast<int>(mNextFrameNumber - frameNumber - 1);
+		if (indexFromBack >= 0 && indexFromBack < static_cast<int>(mReceivedFrames.size()))
 		{
 			auto it = mReceivedFrames.rbegin();
 			for (int k = 0; k < indexFromBack; ++k)
@@ -184,34 +221,62 @@ bool NetplayClient::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 			if (!evaluation.readPacket(packet))
 				return false;
 
+			mHostPaused = (packet.mGameplayState == netplay_mp::GAMEPLAY_STATE_PAUSED);
+
+			if ((packet.mPacketFlags & netplay_mp::FLAG_HAS_NICKNAMES) != 0)
+			{
+				for (int i = 0; i < MAX_PLAYERS; ++i)
+				{
+					mPlayerNicknames[i] = (i < static_cast<int>(packet.mPlayerNicknames.size()))
+						? packet.mPlayerNicknames[i]
+						: std::string();
+				}
+			}
+
+			if ((packet.mPacketFlags & netplay_mp::FLAG_HAS_CHECKSUM) != 0)
+			{
+				if (mRegularChecksumFrameNumber > 0 && static_cast<uint32>(mRegularChecksumFrameNumber) == packet.mHostChecksumFrame)
+				{
+					if (mRegularInputChecksum != packet.mHostChecksum)
+					{
+						mDesyncDetected = true;
+						RMX_ERROR("Netplay MP desync detected at frame " << mRegularChecksumFrameNumber, );
+					}
+				}
+			}
+
 			if (packet.mFrameNumber < mNextFrameNumber)
 				return true;
 
-			// Evaluate the packet and store its input history for all players
-			const size_t currentFramesGap = packet.mFrameNumber - mNextFrameNumber + 1;
+			if (packet.mNumPlayers == 0 || packet.mNumPlayers > MAX_PLAYERS)
+				return true;
+
+			const size_t expectedInputs = static_cast<size_t>(packet.mNumPlayers) * static_cast<size_t>(packet.mNumFrames);
+			if (packet.mInputs.size() < expectedInputs || packet.mNumFrames == 0)
+				return true;
+
+			const size_t currentFramesGap = static_cast<size_t>(packet.mFrameNumber - mNextFrameNumber + 1);
 			const size_t numFramesToCopy = std::min<size_t>(currentFramesGap, packet.mNumFrames);
 			if (numFramesToCopy < currentFramesGap)
 			{
-				// Throw away old frames, to not create an actual gap between frames in the queue
+				mDesyncDetected = true;
 				RMX_ERROR("Warning: Complete game state desync!", );
 				mReceivedFrames.clear();
 			}
 
-			for (int k = 0; k < (int)numFramesToCopy; ++k)
+			for (size_t k = 0; k < numFramesToCopy; ++k)
 			{
 				mReceivedFrames.emplace_back();
 				ReceivedFrame& newFrame = mReceivedFrames.back();
-				const uint16* input = &packet.mInputs[packet.mNumPlayers * (packet.mNumFrames - numFramesToCopy + k)];
+				const uint16* input = &packet.mInputs[static_cast<size_t>(packet.mNumPlayers) * (packet.mNumFrames - numFramesToCopy + k)];
 				for (int playerIndex = 0; playerIndex < std::min<int>(packet.mNumPlayers, MAX_PLAYERS); ++playerIndex)
 				{
 					newFrame.mInputsByPlayer[playerIndex] = *input;
 					++input;
 				}
-				// Player inputs not included in the packet stay at 0
 
-				// Checksum for debugging
 				mInputChecksum = rmx::addToFNV1a_32(mInputChecksum, reinterpret_cast<uint8*>(newFrame.mInputsByPlayer), sizeof(newFrame.mInputsByPlayer));
-				const int frameNumber = packet.mFrameNumber - (int)numFramesToCopy + k + 1;
+				const int frameNumber = static_cast<int>(packet.mFrameNumber - (numFramesToCopy - 1 - k));
 				if (frameNumber % 200 == 0)
 				{
 					mRegularInputChecksum = mInputChecksum;
@@ -219,10 +284,15 @@ bool NetplayClient::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 				}
 			}
 
+			// Keep memory bounded on long sessions
+			while (mReceivedFrames.size() > 120)
+				mReceivedFrames.pop_front();
+
 			mNextFrameNumber = packet.mFrameNumber + 1;
 
-			// Update latency
-			mCurrentLatency = packet.mFrameNumber - packet.mLastClientReceivedFrame;
+			mCurrentLatency = (packet.mFrameNumber >= packet.mLastClientReceivedFrame)
+				? static_cast<int>(packet.mFrameNumber - packet.mLastClientReceivedFrame)
+				: 0;
 
 			return true;
 		}
@@ -257,19 +327,29 @@ uint32 NetplayClient::getRegularInputChecksum(int& outFrameNumber) const
 
 void NetplayClient::startGame(const StartGamePacket& packet)
 {
-	// Read RNG state from packet
 	uint64* rngState = Application::instance().getSimulation().getSimulationState().getRandomNumberGenerator().accessState();
 	for (int k = 0; k < 4; ++k)
 		rngState[k] = packet.mRNGState[k];
 
-	// Load game settings
 	VectorBinarySerializer serializer(true, packet.mSerializedGameSettings);
 	EngineMain::getDelegate().serializeGameSettings(serializer);
 
-	// Setup input checksum tracking
+	for (int i = 0; i < MAX_PLAYERS; ++i)
+	{
+		mPlayerNicknames[i] = (i < static_cast<int>(packet.mPlayerNicknames.size()))
+			? packet.mPlayerNicknames[i]
+			: std::string();
+	}
+
 	mInputChecksum = rmx::startFNV1a_32();
 	mRegularInputChecksum = mInputChecksum;
 	mRegularChecksumFrameNumber = 0;
+	mHostPaused = false;
+	mDesyncDetected = false;
+	mLocalInputHistory.clear();
+	mReceivedFrames.clear();
+	mNextFrameNumber = packet.mFirstFrameNumber;
+	mNicknameDirty = true;
 
 	mState = State::GAME_RUNNING;
 

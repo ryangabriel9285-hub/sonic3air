@@ -46,6 +46,12 @@ public:
 	inline const HostConnection& getHostConnection() const					{ return mHostConnection; }
 	inline const SocketAddress& getReceivedPunchthroughPacketSender() const	{ return mReceivedPunchthroughPacketSender; }
 	inline int getCurrentLatency() const									{ return mCurrentLatency; }
+	inline bool isHostPaused() const										{ return mHostPaused; }
+	inline bool hasDesyncWarning() const									{ return mDesyncDetected; }
+
+	void setRoomCode(std::string_view roomCode);
+	void setLocalNickname(std::string_view nickname);
+	const std::string& getPlayerNickname(int playerIndex) const;
 
 	void joinViaServer();
 	void connectDirectlyToHost(std::string_view ip, uint16 port);
@@ -67,6 +73,7 @@ private:
 	};
 
 private:
+	uint64 computeSessionID() const;
 	void startGame(const StartGamePacket& packet);
 
 private:
@@ -78,6 +85,14 @@ private:
 	network::RegisterForNetplayRequest mRegistrationRequest;
 	SocketAddress mReceivedPunchthroughPacketSender;
 
+	std::string mRoomCode = "SALA-MP-01";
+	std::string mLocalNickname = "Player";
+	std::string mPlayerNicknames[MAX_PLAYERS];
+	bool mNicknameDirty = true;
+	bool mHostPaused = false;
+	bool mDesyncDetected = false;
+
+	std::deque<uint16> mLocalInputHistory;
 	std::deque<ReceivedFrame> mReceivedFrames;
 	uint32 mNextFrameNumber = 0;
 	int mCurrentLatency = 0;
