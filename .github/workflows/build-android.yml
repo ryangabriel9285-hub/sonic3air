@@ -12,7 +12,7 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Copiar assets do Sonic 3 AIR
+      - name: Copiar assets e engine data
         run: |
           if [ ! -d "Oxygen/sonic3air/data" ] || [ ! -d "Oxygen/sonic3air/scripts" ] || [ ! -f "Oxygen/sonic3air/config.json" ]; then
             echo "Estrutura encontrada em Oxygen/sonic3air:"
@@ -20,12 +20,18 @@ jobs:
             exit 1
           fi
           ASSETS="Oxygen/sonic3air/build/_android/app/src/main/assets"
-          mkdir -p "$ASSETS"
-          cp -r Oxygen/sonic3air/data "$ASSETS/"
+          mkdir -p "$ASSETS/data"
+          if [ -d "Oxygen/oxygenengine/data" ]; then
+            cp -r Oxygen/oxygenengine/data/. "$ASSETS/data/"
+          else
+            echo "AVISO: Oxygen/oxygenengine/data nao encontrada"
+            ls -la Oxygen/oxygenengine
+          fi
+          cp -r Oxygen/sonic3air/data/. "$ASSETS/data/"
           cp -r Oxygen/sonic3air/scripts "$ASSETS/"
           cp Oxygen/sonic3air/config.json "$ASSETS/"
-          echo "=== Verificando assets ==="
-          ls -la "$ASSETS"
+          echo "=== Verificando assets/data ==="
+          ls -la "$ASSETS/data"
           echo "=== Verificando Multiplayer ==="
           grep -n "MULTIPLAYER" Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.h || echo "AVISO: ExtrasMenu.h ainda nao atualizado"
           grep -n "applicationId" Oxygen/sonic3air/build/_android/app/build.gradle || echo "AVISO: applicationId nao encontrado"
