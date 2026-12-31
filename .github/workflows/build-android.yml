@@ -7,104 +7,61 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Baixar codigo
+      - name: Baixar seus arquivos Multiplayer
         uses: actions/checkout@v4
         with:
+          path: myfork
+
+      - name: Baixar base estavel v26.03.28.0-stable
+        uses: actions/checkout@v4
+        with:
+          repository: Eukaryot/sonic3air
+          ref: v26.03.28.0-stable
           submodules: recursive
+          path: s3air
 
-      - name: Baixar assets compativeis (v26.08.15.0)
+      - name: Aplicar Multiplayer e assets v26.03.28.0-stable
         run: |
-          rm -rf Oxygen/sonic3air/build/_android/app/src/main/assets
+          cp -f myfork/Oxygen/oxygenengine/source/oxygen/network/netplay/NetplayPackets.h s3air/Oxygen/oxygenengine/source/oxygen/network/netplay/
+          cp -f myfork/Oxygen/oxygenengine/source/oxygen/network/netplay/NetplayHost.h s3air/Oxygen/oxygenengine/source/oxygen/network/netplay/
+          cp -f myfork/Oxygen/oxygenengine/source/oxygen/network/netplay/NetplayHost.cpp s3air/Oxygen/oxygenengine/source/oxygen/network/netplay/
+          cp -f myfork/Oxygen/oxygenengine/source/oxygen/network/netplay/NetplayClient.h s3air/Oxygen/oxygenengine/source/oxygen/network/netplay/
+          cp -f myfork/Oxygen/oxygenengine/source/oxygen/network/netplay/NetplayClient.cpp s3air/Oxygen/oxygenengine/source/oxygen/network/netplay/
+          cp -f myfork/Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.h s3air/Oxygen/sonic3air/source/sonic3air/menu/
+          cp -f myfork/Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.cpp s3air/Oxygen/sonic3air/source/sonic3air/menu/
+          cp -f myfork/Oxygen/sonic3air/build/_android/app/build.gradle s3air/Oxygen/sonic3air/build/_android/app/build.gradle
+          cp -f myfork/Oxygen/sonic3air/build/_android/app/src/main/AndroidManifest.xml s3air/Oxygen/sonic3air/build/_android/app/src/main/AndroidManifest.xml
+
+          MAIN_DIR="s3air/Oxygen/sonic3air/build/_android/app/src/main"
+          rm -rf "$MAIN_DIR/assets"
+          mkdir -p "$MAIN_DIR/assets"
+
           python3 - <<'PY'
-          import json, urllib.request, zipfile, os, sys
-
-          main_dir = "Oxygen/sonic3air/build/_android/app/src/main"
-          assets_dir = os.path.join(main_dir, "assets")
-          data_dir = os.path.join(assets_dir, "data")
-          os.makedirs(data_dir, exist_ok=True)
-
-          url = "https://api.github.com/repos/Eukaryot/sonic3air/releases?per_page=15"
+          import json, urllib.request, sys
+          url = "https://api.github.com/repos/Eukaryot/sonic3air/releases/tags/v26.03.28.0-stable"
           req = urllib.request.Request(url, headers={"User-Agent": "s3air-mp-builder"})
           with urllib.request.urlopen(req) as resp:
-              releases = json.loads(resp.read().decode())
-
+              rel = json.loads(resp.read().decode())
           apk_url = None
-          apk_tag = None
-          for rel in releases:
-              for a in rel.get("assets", []):
-                  if a["name"].endswith(".apk"):
-                      apk_url = a["browser_download_url"]
-                      apk_tag = f"{rel['tag_name']} -> {a['name']}"
-                      break
-              if apk_url:
+          for a in rel.get("assets", []):
+              if a["name"].endswith(".apk"):
+                  apk_url = a["browser_download_url"]
+                  print("Baixando assets de:", rel["tag_name"], "->", a["name"])
                   break
-
-          if apk_url:
-              print("Baixando base Android:", apk_tag)
-              urllib.request.urlretrieve(apk_url, "/tmp/s3air_base.apk")
-              with zipfile.ZipFile("/tmp/s3air_base.apk") as zf:
-                  for name in zf.namelist():
-                      if name.startswith("assets/") and not name.endswith("/"):
-                          out_path = os.path.join(main_dir, name)
-                          os.makedirs(os.path.dirname(out_path), exist_ok=True)
-                          with zf.open(name) as src, open(out_path, "wb") as dst:
-                              dst.write(src.read())
-
-          zip_url = None
-          zip_tag = None
-          for rel in releases:
-              tag = rel.get("tag_name", "")
-              if "26.08.15.0" in tag:
-                  for a in rel.get("assets", []):
-                      if a["name"].endswith(".zip") and "sonic3air" in a["name"].lower():
-                          zip_url = a["browser_download_url"]
-                          zip_tag = f"{tag} -> {a['name']}"
-                          break
-              if zip_url:
-                  break
-
-          if not zip_url:
-              for rel in releases:
-                  for a in rel.get("assets", []):
-                      if a["name"].endswith(".zip") and "sonic3air" in a["name"].lower():
-                          zip_url = a["browser_download_url"]
-                          zip_tag = f"{rel['tag_name']} -> {a['name']}"
-                          break
-                  if zip_url:
-                      break
-
-          if not zip_url:
-              print("ERRO: Nenhum sonic3air*.zip encontrado nos releases!")
-              for rel in releases:
-                  print(rel.get("tag_name"), [a["name"] for a in rel.get("assets", [])])
+          if not apk_url:
+              print("APK nao encontrado em v26.03.28.0-stable")
               sys.exit(1)
-
-          print("Baixando data/*.bin de:", zip_tag)
-          urllib.request.urlretrieve(zip_url, "/tmp/s3air_data.zip")
-          target_names = {"audiodata.bin", "enginedata.bin", "gamedata.bin", "scripts.bin", "metadata.json"}
-          copied = []
-          with zipfile.ZipFile("/tmp/s3air_data.zip") as zf:
-              for info in zf.infolist():
-                  base = os.path.basename(info.filename)
-                  parts = info.filename.replace("\\", "/").split("/")
-                  if base in target_names and "data" in parts and not info.is_dir():
-                      out_path = os.path.join(data_dir, base)
-                      with zf.open(info) as src, open(out_path, "wb") as dst:
-                          dst.write(src.read())
-                      copied.append(f"{base} ({os.path.getsize(out_path)} bytes)")
-              if not any(c.startswith("scripts.bin") for c in copied):
-                  print("scripts.bin nao encontrado! Arquivos com 'script':", [i.filename for i in zf.infolist() if "script" in i.filename.lower()][:20])
-                  sys.exit(1)
-
-          print("Arquivos atualizados em assets/data:", sorted(copied))
+          urllib.request.urlretrieve(apk_url, "/tmp/s3air_v2603.apk")
           PY
-          rm -f /tmp/s3air_base.apk /tmp/s3air_data.zip
-          echo "=== Conteudo de assets/data ==="
-          ls -la Oxygen/sonic3air/build/_android/app/src/main/assets/data
-          echo "=== Verificando Multiplayer e ID ==="
-          grep -n "MULTIPLAYER" Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.h
-          grep -n "applicationId" Oxygen/sonic3air/build/_android/app/build.gradle
-          sed -i 's/android:label="@string\/app_name"/android:label="Sonic 3 A.I.R. MP"/g' Oxygen/sonic3air/build/_android/app/src/main/AndroidManifest.xml
+
+          unzip -q -o /tmp/s3air_v2603.apk "assets/*" -d "$MAIN_DIR"
+          rm -f /tmp/s3air_v2603.apk
+
+          sed -i 's/android:label="@string\/app_name"/android:label="Sonic 3 A.I.R. MP"/g' "$MAIN_DIR/AndroidManifest.xml"
+          echo "=== Verificando ==="
+          ls -la "$MAIN_DIR/assets/data"
+          grep -n "MULTIPLAYER" s3air/Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.h
+          grep -n "applicationId" s3air/Oxygen/sonic3air/build/_android/app/build.gradle
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
@@ -124,7 +81,7 @@ jobs:
           "$SDKMANAGER" "platforms;android-36" "ndk;29.0.14206865" "build-tools;36.0.0" "cmake;3.22.1"
 
       - name: Compilar APK
-        working-directory: Oxygen/sonic3air/build/_android
+        working-directory: s3air/Oxygen/sonic3air/build/_android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
@@ -133,4 +90,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Sonic3AIR-MP-APK
-          path: Oxygen/sonic3air/build/_android/app/build/outputs/apk/debug/*.apk
+          path: s3air/Oxygen/sonic3air/build/_android/app/build/outputs/apk/debug/*.apk
