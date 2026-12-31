@@ -12,30 +12,45 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Copiar assets e engine data
+      - name: Baixar assets oficiais (enginedata/gamedata/scripts.bin)
         run: |
-          if [ ! -d "Oxygen/sonic3air/data" ] || [ ! -d "Oxygen/sonic3air/scripts" ] || [ ! -f "Oxygen/sonic3air/config.json" ]; then
-            echo "Estrutura encontrada em Oxygen/sonic3air:"
-            ls -la Oxygen/sonic3air
-            exit 1
-          fi
-          ASSETS="Oxygen/sonic3air/build/_android/app/src/main/assets"
-          mkdir -p "$ASSETS/data"
-          if [ -d "Oxygen/oxygenengine/data" ]; then
-            cp -r Oxygen/oxygenengine/data/. "$ASSETS/data/"
-          else
-            echo "AVISO: Oxygen/oxygenengine/data nao encontrada"
-            ls -la Oxygen/oxygenengine
-          fi
-          cp -r Oxygen/sonic3air/data/. "$ASSETS/data/"
-          cp -r Oxygen/sonic3air/scripts "$ASSETS/"
-          cp Oxygen/sonic3air/config.json "$ASSETS/"
-          echo "=== Verificando assets/data ==="
-          ls -la "$ASSETS/data"
-          echo "=== Verificando Multiplayer ==="
-          grep -n "MULTIPLAYER" Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.h || echo "AVISO: ExtrasMenu.h ainda nao atualizado"
-          grep -n "applicationId" Oxygen/sonic3air/build/_android/app/build.gradle || echo "AVISO: applicationId nao encontrado"
-          sed -i 's/android:label="@string\/app_name"/android:label="Sonic 3 A.I.R. MP"/g' Oxygen/sonic3air/build/_android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY'
+          import json, urllib.request, sys
+          url = "https://api.github.com/repos/Eukaryot/sonic3air/releases?per_page=10"
+          req = urllib.request.Request(url, headers={"User-Agent": "s3air-mp-builder"})
+          with urllib.request.urlopen(req) as resp:
+              releases = json.loads(resp.read().decode())
+          apk_url = None
+          chosen = None
+          for rel in releases:
+              for a in rel.get("assets", []):
+                  if a["name"].endswith(".apk"):
+                      apk_url = a["browser_download_url"]
+                      chosen = f"{rel['tag_name']} -> {a['name']}"
+                      break
+              if apk_url:
+                  break
+          if not apk_url:
+              print("Nenhum APK encontrado nos releases:")
+              for rel in releases:
+                  print(rel.get("tag_name"), [a["name"] for a in rel.get("assets", [])])
+              sys.exit(1)
+          print("Baixando assets de:", chosen)
+          urllib.request.urlretrieve(apk_url, "/tmp/s3air_official.apk")
+          PY
+          MAIN_DIR="Oxygen/sonic3air/build/_android/app/src/main"
+          rm -rf "$MAIN_DIR/assets"
+          mkdir -p "$MAIN_DIR/assets"
+          unzip -q -o /tmp/s3air_official.apk "assets/*" -d "$MAIN_DIR"
+          rm -f /tmp/s3air_official.apk
+          echo "=== Conteudo de assets ==="
+          ls -la "$MAIN_DIR/assets"
+          echo "=== Conteudo de assets/data ==="
+          ls -la "$MAIN_DIR/assets/data" || true
+          echo "=== Verificando Multiplayer e ID ==="
+          grep -n "MULTIPLAYER" Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.h
+          grep -n "applicationId" Oxygen/sonic3air/build/_android/app/build.gradle
+          sed -i 's/android:label="@string\/app_name"/android:label="Sonic 3 A.I.R. MP"/g' "$MAIN_DIR/AndroidManifest.xml"
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
