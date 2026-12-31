@@ -12,45 +12,99 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Baixar assets oficiais (enginedata/gamedata/scripts.bin)
+      - name: Baixar assets compativeis (v26.08.15.0)
         run: |
+          rm -rf Oxygen/sonic3air/build/_android/app/src/main/assets
           python3 - <<'PY'
-          import json, urllib.request, sys
-          url = "https://api.github.com/repos/Eukaryot/sonic3air/releases?per_page=10"
+          import json, urllib.request, zipfile, os, sys
+
+          main_dir = "Oxygen/sonic3air/build/_android/app/src/main"
+          assets_dir = os.path.join(main_dir, "assets")
+          data_dir = os.path.join(assets_dir, "data")
+          os.makedirs(data_dir, exist_ok=True)
+
+          url = "https://api.github.com/repos/Eukaryot/sonic3air/releases?per_page=15"
           req = urllib.request.Request(url, headers={"User-Agent": "s3air-mp-builder"})
           with urllib.request.urlopen(req) as resp:
               releases = json.loads(resp.read().decode())
+
           apk_url = None
-          chosen = None
+          apk_tag = None
           for rel in releases:
               for a in rel.get("assets", []):
                   if a["name"].endswith(".apk"):
                       apk_url = a["browser_download_url"]
-                      chosen = f"{rel['tag_name']} -> {a['name']}"
+                      apk_tag = f"{rel['tag_name']} -> {a['name']}"
                       break
               if apk_url:
                   break
-          if not apk_url:
-              print("Nenhum APK encontrado nos releases:")
+
+          if apk_url:
+              print("Baixando base Android:", apk_tag)
+              urllib.request.urlretrieve(apk_url, "/tmp/s3air_base.apk")
+              with zipfile.ZipFile("/tmp/s3air_base.apk") as zf:
+                  for name in zf.namelist():
+                      if name.startswith("assets/") and not name.endswith("/"):
+                          out_path = os.path.join(main_dir, name)
+                          os.makedirs(os.path.dirname(out_path), exist_ok=True)
+                          with zf.open(name) as src, open(out_path, "wb") as dst:
+                              dst.write(src.read())
+
+          zip_url = None
+          zip_tag = None
+          for rel in releases:
+              tag = rel.get("tag_name", "")
+              if "26.08.15.0" in tag:
+                  for a in rel.get("assets", []):
+                      if a["name"].endswith(".zip") and "sonic3air" in a["name"].lower():
+                          zip_url = a["browser_download_url"]
+                          zip_tag = f"{tag} -> {a['name']}"
+                          break
+              if zip_url:
+                  break
+
+          if not zip_url:
+              for rel in releases:
+                  for a in rel.get("assets", []):
+                      if a["name"].endswith(".zip") and "sonic3air" in a["name"].lower():
+                          zip_url = a["browser_download_url"]
+                          zip_tag = f"{rel['tag_name']} -> {a['name']}"
+                          break
+                  if zip_url:
+                      break
+
+          if not zip_url:
+              print("ERRO: Nenhum sonic3air*.zip encontrado nos releases!")
               for rel in releases:
                   print(rel.get("tag_name"), [a["name"] for a in rel.get("assets", [])])
               sys.exit(1)
-          print("Baixando assets de:", chosen)
-          urllib.request.urlretrieve(apk_url, "/tmp/s3air_official.apk")
+
+          print("Baixando data/*.bin de:", zip_tag)
+          urllib.request.urlretrieve(zip_url, "/tmp/s3air_data.zip")
+          target_names = {"audiodata.bin", "enginedata.bin", "gamedata.bin", "scripts.bin", "metadata.json"}
+          copied = []
+          with zipfile.ZipFile("/tmp/s3air_data.zip") as zf:
+              for info in zf.infolist():
+                  base = os.path.basename(info.filename)
+                  parts = info.filename.replace("\\", "/").split("/")
+                  if base in target_names and "data" in parts and not info.is_dir():
+                      out_path = os.path.join(data_dir, base)
+                      with zf.open(info) as src, open(out_path, "wb") as dst:
+                          dst.write(src.read())
+                      copied.append(f"{base} ({os.path.getsize(out_path)} bytes)")
+              if not any(c.startswith("scripts.bin") for c in copied):
+                  print("scripts.bin nao encontrado! Arquivos com 'script':", [i.filename for i in zf.infolist() if "script" in i.filename.lower()][:20])
+                  sys.exit(1)
+
+          print("Arquivos atualizados em assets/data:", sorted(copied))
           PY
-          MAIN_DIR="Oxygen/sonic3air/build/_android/app/src/main"
-          rm -rf "$MAIN_DIR/assets"
-          mkdir -p "$MAIN_DIR/assets"
-          unzip -q -o /tmp/s3air_official.apk "assets/*" -d "$MAIN_DIR"
-          rm -f /tmp/s3air_official.apk
-          echo "=== Conteudo de assets ==="
-          ls -la "$MAIN_DIR/assets"
+          rm -f /tmp/s3air_base.apk /tmp/s3air_data.zip
           echo "=== Conteudo de assets/data ==="
-          ls -la "$MAIN_DIR/assets/data" || true
+          ls -la Oxygen/sonic3air/build/_android/app/src/main/assets/data
           echo "=== Verificando Multiplayer e ID ==="
           grep -n "MULTIPLAYER" Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.h
           grep -n "applicationId" Oxygen/sonic3air/build/_android/app/build.gradle
-          sed -i 's/android:label="@string\/app_name"/android:label="Sonic 3 A.I.R. MP"/g' "$MAIN_DIR/AndroidManifest.xml"
+          sed -i 's/android:label="@string\/app_name"/android:label="Sonic 3 A.I.R. MP"/g' Oxygen/sonic3air/build/_android/app/src/main/AndroidManifest.xml
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
