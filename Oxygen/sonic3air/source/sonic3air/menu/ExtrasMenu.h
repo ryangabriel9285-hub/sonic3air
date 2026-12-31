@@ -41,14 +41,25 @@ private:
 		FADE_TO_GAME
 	};
 
+	enum class TextEditTarget
+	{
+		NONE,
+		NICKNAME,
+		ROOM_CODE,
+		HOST_IP
+	};
+
 private:
 	void startCompetitionMode();
 	void startBlueSphere();
 	void startLevelSelect();
 	void rebuildMultiplayerTab();
 	void handleMultiplayerAction(uint32 actionId);
-	std::string getSelectedRoomCode() const;
-	std::string getSelectedNickname() const;
+	void openTextEditor(TextEditTarget target);
+	void closeTextEditor(bool applyChanges);
+	void updateTextEditor(float timeElapsed);
+	void renderTextEditor(int anchorX, float alpha);
+	void syncCredentialsToActiveSession();
 	void goBack();
 
 private:
@@ -79,7 +90,11 @@ private:
 
 	int mAchievementsCompleted = 0;
 	int mRightPressCounter = 0;
-	int mSelectedRoomIndex = 0;
-	int mSelectedNickIndex = 0;
+
+	TextEditTarget mTextEditTarget = TextEditTarget::NONE;
+	std::string mTextEditBuffer;
+	int mEditRow = 0;
+	int mEditCol = 0;
+	bool mEditLowerCase = false;
 	std::string mMpStatusText = "Aguardando acao";
 };
