@@ -12,6 +12,25 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Copiar assets do Sonic 3 AIR
+        run: |
+          if [ ! -d "Oxygen/sonic3air/data" ] || [ ! -d "Oxygen/sonic3air/scripts" ] || [ ! -f "Oxygen/sonic3air/config.json" ]; then
+            echo "Estrutura encontrada em Oxygen/sonic3air:"
+            ls -la Oxygen/sonic3air
+            exit 1
+          fi
+          ASSETS="Oxygen/sonic3air/build/_android/app/src/main/assets"
+          mkdir -p "$ASSETS"
+          cp -r Oxygen/sonic3air/data "$ASSETS/"
+          cp -r Oxygen/sonic3air/scripts "$ASSETS/"
+          cp Oxygen/sonic3air/config.json "$ASSETS/"
+          echo "=== Verificando assets ==="
+          ls -la "$ASSETS"
+          echo "=== Verificando Multiplayer ==="
+          grep -n "MULTIPLAYER" Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.h || echo "AVISO: ExtrasMenu.h ainda nao atualizado"
+          grep -n "applicationId" Oxygen/sonic3air/build/_android/app/build.gradle || echo "AVISO: applicationId nao encontrado"
+          sed -i 's/android:label="@string\/app_name"/android:label="Sonic 3 A.I.R. MP"/g' Oxygen/sonic3air/build/_android/app/src/main/AndroidManifest.xml
+
       - name: Configurar Java 17
         uses: actions/setup-java@v4
         with:
