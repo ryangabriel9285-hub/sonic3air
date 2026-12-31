@@ -32,6 +32,8 @@ jobs:
           cp -f myfork/Oxygen/sonic3air/build/_android/app/build.gradle s3air/Oxygen/sonic3air/build/_android/app/build.gradle
           cp -f myfork/Oxygen/sonic3air/build/_android/app/src/main/AndroidManifest.xml s3air/Oxygen/sonic3air/build/_android/app/src/main/AndroidManifest.xml
 
+          sed -i "s/abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'/abiFilters 'armeabi-v7a', 'arm64-v8a'/g" s3air/Oxygen/sonic3air/build/_android/app/build.gradle
+
           MAIN_DIR="s3air/Oxygen/sonic3air/build/_android/app/src/main"
           rm -rf "$MAIN_DIR/assets"
           mkdir -p "$MAIN_DIR/assets"
@@ -84,7 +86,15 @@ jobs:
         working-directory: s3air/Oxygen/sonic3air/build/_android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          set -o pipefail
+          if ! ./gradlew assembleDebug > /tmp/gradle.log 2>&1; then
+            echo "=== ERROS ENCONTRADOS ==="
+            grep -nE "error:|fatal error:|undefined reference" /tmp/gradle.log | head -n 40
+            echo "=== ULTIMAS 30 LINHAS ==="
+            tail -n 30 /tmp/gradle.log
+            exit 1
+          fi
+          echo "COMPILACAO CONCLUIDA!"
 
       - name: Salvar APK gerado
         uses: actions/upload-artifact@v4
