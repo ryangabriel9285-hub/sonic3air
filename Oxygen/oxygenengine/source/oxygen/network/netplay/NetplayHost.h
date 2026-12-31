@@ -65,6 +65,10 @@ public:
 	void setRoomCode(std::string_view roomCode);
 	void setLocalNickname(std::string_view nickname);
 	void setGameplayPaused(bool paused);
+	void setDirectLanMode(bool enabled);
+	inline bool isDirectLanMode() const { return mDirectLanMode; }
+	int getConnectedClientCount() const;
+	inline const std::string& getFailReason() const { return mFailReason; }
 	const std::string& getPlayerNickname(int playerIndex) const;
 	uint64 getSessionID() const { return mSessionID; }
 
@@ -99,6 +103,9 @@ private:
 	std::string mRoomCode = "SALA-MP-01";
 	std::string mLocalNickname = "Player";
 	std::string mPlayerNicknames[MAX_PLAYERS];
+	std::string mFailReason;
+	float mServerConnectTimer = 0.0f;
+	bool mDirectLanMode = false;
 	bool mIsPaused = false;
 	bool mNicknamesDirty = true;
 

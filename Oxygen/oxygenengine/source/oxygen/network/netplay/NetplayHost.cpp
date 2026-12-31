@@ -62,6 +62,26 @@ void NetplayHost::setGameplayPaused(bool paused)
 	mIsPaused = paused;
 }
 
+void NetplayHost::setDirectLanMode(bool enabled)
+{
+	mDirectLanMode = enabled;
+	mFailReason.clear();
+	mServerConnectTimer = 0.0f;
+}
+
+int NetplayHost::getConnectedClientCount() const
+{
+	int count = 0;
+	for (const PlayerConnection* connection : mPlayerConnections)
+	{
+		if (connection != nullptr && connection->getState() == NetConnection::State::CONNECTED)
+		{
+			++count;
+		}
+	}
+	return count;
+}
+
 const std::string& NetplayHost::getPlayerNickname(int playerIndex) const
 {
 	static const std::string EMPTY_STRING;
@@ -72,6 +92,9 @@ const std::string& NetplayHost::getPlayerNickname(int playerIndex) const
 
 void NetplayHost::registerAtServer()
 {
+	mDirectLanMode = false;
+	mFailReason.clear();
+	mServerConnectTimer = 0.0f;
 	EngineServerClient::instance().connectToServer();
 	mHostState = HostState::CONNECT_TO_SERVER;
 }
@@ -170,11 +193,26 @@ void NetplayHost::updateConnection(float deltaSeconds)
 	switch (mHostState)
 	{
 		case HostState::NONE:
+		{
+			// Direct Wi-Fi / LAN mode stays in HostState::NONE until a client completes the handshake
+			if (getConnectedClientCount() > 0)
+			{
+				startGame();
+			}
 			break;
+		}
 
 		case HostState::CONNECT_TO_SERVER:
 		{
+			mServerConnectTimer += deltaSeconds;
 			engineServerClient.connectToServer();
+
+			if (mServerConnectTimer >= 12.0f)
+			{
+				mFailReason = "Servidor indisponivel (use WI-FI/LAN)";
+				mHostState = HostState::FAILED;
+				break;
+			}
 
 			if (!engineServerClient.hasReceivedServerFeatures() || mNetplayManager.getExternalAddressQuery().mOwnExternalIP.empty())
 				break;
@@ -186,6 +224,7 @@ void NetplayHost::updateConnection(float deltaSeconds)
 			mRegistrationRequest.mQuery.mGameSocketExternalPort = mNetplayManager.getExternalAddressQuery().mOwnExternalPort;
 			engineServerClient.getServerConnection().sendRequest(mRegistrationRequest);
 
+			mServerConnectTimer = 0.0f;
 			mHostState = HostState::REGISTERED;
 			break;
 		}
@@ -196,12 +235,13 @@ void NetplayHost::updateConnection(float deltaSeconds)
 			{
 				if (!mRegistrationRequest.mResponse.mSuccess)
 				{
+					mFailReason = "Servidor recusou a sala (use WI-FI/LAN)";
 					mHostState = HostState::FAILED;
 					break;
 				}
 			}
 
-			if (!mPlayerConnections.empty() && mPlayerConnections[0]->getState() == NetConnection::State::CONNECTED)
+			if (getConnectedClientCount() > 0)
 			{
 				startGame();
 			}

@@ -48,6 +48,8 @@ public:
 	inline int getCurrentLatency() const									{ return mCurrentLatency; }
 	inline bool isHostPaused() const										{ return mHostPaused; }
 	inline bool hasDesyncWarning() const									{ return mDesyncDetected; }
+	inline const std::string& getFailReason() const							{ return mFailReason; }
+	inline float getConnectTimer() const									{ return mConnectTimer; }
 
 	void setRoomCode(std::string_view roomCode);
 	void setLocalNickname(std::string_view nickname);
@@ -88,6 +90,8 @@ private:
 	std::string mRoomCode = "SALA-MP-01";
 	std::string mLocalNickname = "Player";
 	std::string mPlayerNicknames[MAX_PLAYERS];
+	std::string mFailReason;
+	float mConnectTimer = 0.0f;
 	bool mNicknameDirty = true;
 	bool mHostPaused = false;
 	bool mDesyncDetected = false;

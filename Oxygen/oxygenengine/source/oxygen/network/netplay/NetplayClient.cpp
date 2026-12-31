@@ -69,12 +69,17 @@ uint64 NetplayClient::computeSessionID() const
 
 void NetplayClient::joinViaServer()
 {
+	mFailReason.clear();
+	mConnectTimer = 0.0f;
 	EngineServerClient::instance().connectToServer();
 	mState = State::CONNECT_TO_SERVER;
 }
 
 void NetplayClient::connectDirectlyToHost(std::string_view ip, uint16 port)
 {
+	mHostConnection.clear();
+	mFailReason.clear();
+	mConnectTimer = 0.0f;
 	mHostConnection.startConnectTo(mConnectionManager, SocketAddress(ip, port));
 	mState = State::CONNECT_TO_HOST;
 }
@@ -87,7 +92,15 @@ void NetplayClient::updateConnection(float deltaSeconds)
 	{
 		case State::CONNECT_TO_SERVER:
 		{
+			mConnectTimer += deltaSeconds;
 			engineServerClient.connectToServer();
+
+			if (mConnectTimer >= 12.0f)
+			{
+				mFailReason = "Servidor indisponivel (use WI-FI/LAN)";
+				mState = State::FAILED;
+				break;
+			}
 
 			if (!engineServerClient.hasReceivedServerFeatures() || mNetplayManager.getExternalAddressQuery().mOwnExternalIP.empty())
 				break;
@@ -99,6 +112,7 @@ void NetplayClient::updateConnection(float deltaSeconds)
 			mRegistrationRequest.mQuery.mGameSocketExternalPort = mNetplayManager.getExternalAddressQuery().mOwnExternalPort;
 			engineServerClient.getServerConnection().sendRequest(mRegistrationRequest);
 
+			mConnectTimer = 0.0f;
 			mState = State::REGISTERED;
 			break;
 		}
@@ -109,6 +123,7 @@ void NetplayClient::updateConnection(float deltaSeconds)
 			{
 				if (!mRegistrationRequest.mResponse.mSuccess)
 				{
+					mFailReason = "Sala nao encontrada (use WI-FI/LAN)";
 					mState = State::FAILED;
 					break;
 				}
@@ -118,9 +133,22 @@ void NetplayClient::updateConnection(float deltaSeconds)
 
 		case State::CONNECT_TO_HOST:
 		{
-			if (mHostConnection.getState() == NetConnection::State::CONNECTED)
+			mConnectTimer += deltaSeconds;
+			const NetConnection::State connState = mHostConnection.getState();
+			if (connState == NetConnection::State::CONNECTED)
 			{
+				mFailReason.clear();
 				mState = State::CONNECTED;
+			}
+			else if (connState == NetConnection::State::DISCONNECTED)
+			{
+				mFailReason = "Host recusou ou encerrou";
+				mState = State::FAILED;
+			}
+			else if (mConnectTimer >= 12.0f)
+			{
+				mFailReason = "Tempo esgotado (verifique IP/porta)";
+				mState = State::FAILED;
 			}
 			break;
 		}
