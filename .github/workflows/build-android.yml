@@ -32,16 +32,16 @@ jobs:
           cp -f myfork/Oxygen/sonic3air/build/_android/app/build.gradle s3air/Oxygen/sonic3air/build/_android/app/build.gradle
           cp -f myfork/Oxygen/sonic3air/build/_android/app/src/main/AndroidManifest.xml s3air/Oxygen/sonic3air/build/_android/app/src/main/AndroidManifest.xml
 
-          # Ajusta automaticamente o caminho do EngineMain.h na base v26.03.28.0-stable
+          # Ajusta automaticamente EngineMain.h e unlockSecret na base v26.03.28.0-stable
           ENGINE_MAIN_H=$(find s3air/Oxygen/oxygenengine/source -name "EngineMain.h" | head -n 1)
           if [ -n "$ENGINE_MAIN_H" ]; then
             REL_INC="${ENGINE_MAIN_H#s3air/Oxygen/oxygenengine/source/}"
             echo "EngineMain.h encontrado em: $REL_INC"
             sed -i "s|#include \"oxygen/engine/EngineMain.h\"|#include \"$REL_INC\"|g" s3air/Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.cpp
           else
-            echo "AVISO: EngineMain.h nao encontrado em oxygenengine/source"
             sed -i '/#include "oxygen\/engine\/EngineMain.h"/d' s3air/Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.cpp
           fi
+          sed -i 's|Game::instance().unlockSecret(selectedEntry.mData);|// unlockSecret nao existe em v26.03.28.0-stable|g' s3air/Oxygen/sonic3air/source/sonic3air/menu/ExtrasMenu.cpp
 
           # Compila apenas ARM 32/64 bits (mais rapido e mais leve no J5 Prime)
           sed -i "s/abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'/abiFilters 'armeabi-v7a', 'arm64-v8a'/g" s3air/Oxygen/sonic3air/build/_android/app/build.gradle
