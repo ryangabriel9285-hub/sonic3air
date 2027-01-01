@@ -55,6 +55,7 @@ void NetplayClient::setFreeRoamMode(bool enabled)
 	mFreeRoamMode = enabled;
 	if (enabled)
 	{
+		mAvatarPacketsReceived = 0;
 		for (int i = 0; i < MAX_PLAYERS; ++i)
 			mRemoteAvatars[i] = netplay_mp::AvatarState();
 	}
@@ -76,7 +77,7 @@ const netplay_mp::AvatarState& NetplayClient::getRemoteAvatar(int playerIndex) c
 	return mRemoteAvatars[playerIndex];
 }
 
-void NetplayClient::sendLocalAvatarState(const netplay_mp::AvatarState& state)
+void NetplayClient::sendLocalAvatarState(const netplay_mp::AvatarState& state, bool reliable)
 {
 	if (!mFreeRoamMode || mHostConnection.getState() != NetConnection::State::CONNECTED)
 		return;
@@ -93,7 +94,10 @@ void NetplayClient::sendLocalAvatarState(const netplay_mp::AvatarState& state)
 	packet.mMoveDirection = state.mMoveDirection;
 	packet.mFlags = state.mFlags;
 
-	mHostConnection.sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
+	if (reliable)
+		mHostConnection.sendPacket(packet, NetConnection::SendFlags::NONE);
+	else
+		mHostConnection.sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
 }
 
 void NetplayClient::tickRemoteAvatars()
@@ -103,7 +107,7 @@ void NetplayClient::tickRemoteAvatars()
 		if (mRemoteAvatars[i].mValid)
 		{
 			++mRemoteAvatars[i].mAgeFrames;
-			if (mRemoteAvatars[i].mAgeFrames > 300)
+			if (mRemoteAvatars[i].mAgeFrames > 1800)
 			{
 				mRemoteAvatars[i] = netplay_mp::AvatarState();
 			}
@@ -428,6 +432,7 @@ bool NetplayClient::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 				avatar.mMoveDirection = packet.mMoveDirection;
 				avatar.mFlags = packet.mFlags;
 				avatar.mAgeFrames = 0;
+				++mAvatarPacketsReceived;
 			}
 			return true;
 		}

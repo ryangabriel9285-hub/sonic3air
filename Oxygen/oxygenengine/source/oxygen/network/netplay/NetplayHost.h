@@ -73,8 +73,9 @@ public:
 	inline const std::string& getFailReason() const { return mFailReason; }
 	const std::string& getPlayerNickname(int playerIndex) const;
 	const netplay_mp::AvatarState& getRemoteAvatar(int playerIndex) const;
-	void sendLocalAvatarState(const netplay_mp::AvatarState& state);
+	void sendLocalAvatarState(const netplay_mp::AvatarState& state, bool reliable = false);
 	void tickRemoteAvatars();
+	inline uint32 getAvatarPacketsReceived() const { return mAvatarPacketsReceived; }
 	uint64 getSessionID() const { return mSessionID; }
 
 	void registerAtServer();
@@ -116,6 +117,7 @@ private:
 	bool mNicknamesDirty = true;
 
 	netplay_mp::AvatarState mRemoteAvatars[MAX_PLAYERS];
+	uint32 mAvatarPacketsReceived = 0;
 	std::vector<ConnectingPlayer> mConnectingPlayers;
 	std::vector<PlayerConnection*> mPlayerConnections;
 	std::deque<InputFrame> mInputHistory;

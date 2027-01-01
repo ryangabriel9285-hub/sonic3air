@@ -59,8 +59,9 @@ public:
 	inline bool isFreeRoamMode() const { return mFreeRoamMode; }
 	const std::string& getPlayerNickname(int playerIndex) const;
 	const netplay_mp::AvatarState& getRemoteAvatar(int playerIndex) const;
-	void sendLocalAvatarState(const netplay_mp::AvatarState& state);
+	void sendLocalAvatarState(const netplay_mp::AvatarState& state, bool reliable = false);
 	void tickRemoteAvatars();
+	inline uint32 getAvatarPacketsReceived() const { return mAvatarPacketsReceived; }
 
 	void joinViaServer();
 	void connectDirectlyToHost(std::string_view ip, uint16 port);
@@ -105,6 +106,7 @@ private:
 	bool mDesyncDetected = false;
 
 	netplay_mp::AvatarState mRemoteAvatars[MAX_PLAYERS];
+	uint32 mAvatarPacketsReceived = 0;
 	std::deque<uint16> mLocalInputHistory;
 	std::deque<ReceivedFrame> mReceivedFrames;
 	uint32 mNextFrameNumber = 0;
