@@ -1009,7 +1009,7 @@ void ExtrasMenu::render()
 			const NetplayClient* client = netplay.getNetplayClient();
 
 			std::string liveStatus = mMpStatusText;
-			std::string detailLine = "Mesmo cel (tela dividida): IP 127.0.0.1:" + std::to_string(MP_DEFAULT_PORT);
+			std::string detailLine = "Sem dupla: use Sonic/Tails/Knuckles sozinho | IP 127.0.0.1";
 
 			if (host != nullptr)
 			{
