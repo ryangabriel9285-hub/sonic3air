@@ -47,7 +47,21 @@ namespace
 	static const constexpr float AVATAR_SEND_INTERVAL     = 0.033f;
 
 	static float sAvatarSendTimer = 0.0f;
+	static uint32 sAvatarSendCounter = 0;
 	static bool sWasInFreeRoamLevel = false;
+	static netplay_mp::AvatarState sLastLocalState;
+	static bool sLocalLevelActive = false;
+
+	std::string toHex4(uint16 value)
+	{
+		static const char HEX[] = "0123456789ABCDEF";
+		std::string out(4, '0');
+		out[0] = HEX[(value >> 12) & 0xf];
+		out[1] = HEX[(value >> 8) & 0xf];
+		out[2] = HEX[(value >> 4) & 0xf];
+		out[3] = HEX[value & 0xf];
+		return out;
+	}
 
 	void sendHiddenAvatarIfNeeded(NetplayHost* host, NetplayClient* client)
 	{
@@ -58,13 +72,14 @@ namespace
 		netplay_mp::AvatarState hidden;
 		hidden.mZoneAndAct = 0xffff;
 		if (host != nullptr)
-			host->sendLocalAvatarState(hidden);
+			host->sendLocalAvatarState(hidden, true);
 		if (client != nullptr)
-			client->sendLocalAvatarState(hidden);
+			client->sendLocalAvatarState(hidden, true);
 	}
 
 	void updateNetplayCoopAvatars(float timeElapsed, bool isInGame)
 	{
+		sLocalLevelActive = false;
 		NetplayManager& netplay = NetplayManager::instance();
 		NetplayHost* host = netplay.getNetplayHost();
 		NetplayClient* client = netplay.getNetplayClient();
@@ -75,10 +90,11 @@ namespace
 		{
 			sWasInFreeRoamLevel = false;
 			sAvatarSendTimer = 0.0f;
+			sAvatarSendCounter = 0;
 			return;
 		}
 
-		// Keep UDP sockets alive across menus, character select, act transitions, and gameplay
+		// Keep UDP sockets alive across menus, character select, Competition Mode, and gameplay
 		netplay.updateConnections(timeElapsed);
 
 		if (freeRoamHost)
@@ -86,24 +102,24 @@ namespace
 		if (freeRoamClient)
 			client->tickRemoteAvatars();
 
-		if (!isInGame)
-		{
-			sendHiddenAvatarIfNeeded(freeRoamHost ? host : nullptr, freeRoamClient ? client : nullptr);
-			return;
-		}
-
 		EmulatorInterface& emulatorInterface = EmulatorInterface::instance();
-		const bool isMainGame = (emulatorInterface.readMemory8(0xfffff600) == 0x0c);
-		const bool isCompetitionMode = (emulatorInterface.readMemory16(0xffffffe8) != 0);
-		const bool hasStarted = ((int8)emulatorInterface.readMemory8(0xfffff711) > 0);
-		if (!isMainGame || isCompetitionMode || !hasStarted)
+		const uint8 gameMode = emulatorInterface.readMemory8(0xfffff600);
+		const bool isMainGame = (gameMode == 0x0c);
+		if (!isInGame && !isMainGame)
 		{
 			sendHiddenAvatarIfNeeded(freeRoamHost ? host : nullptr, freeRoamClient ? client : nullptr);
 			return;
 		}
 
-		// Read local player state using exact verified Sonic 3 A.I.R. 68k RAM addresses (same as GhostSync)
+		if (!isMainGame)
+		{
+			sendHiddenAvatarIfNeeded(freeRoamHost ? host : nullptr, freeRoamClient ? client : nullptr);
+			return;
+		}
+
+		// Read local player state using verified Sonic 3 A.I.R. 68k RAM addresses (works in Normal & Competition Mode)
 		netplay_mp::AvatarState localState;
+		localState.mValid = true;
 		localState.mCharacter = emulatorInterface.readMemory8(0xffffb038);
 		localState.mZoneAndAct = emulatorInterface.readMemory16(0xffffee4e);
 		localState.mFrameCounter = emulatorInterface.readMemory16(0xfffffe04);
@@ -121,51 +137,82 @@ namespace
 		if (emulatorInterface.readMemory8(0xffffb046) == 0x0e)                         { localState.mFlags |= netplay_mp::AVATAR_FLAG_LAYER; }
 		if (emulatorInterface.readMemory16(0xfffffe10) != localState.mZoneAndAct)      { localState.mFlags |= netplay_mp::AVATAR_FLAG_ACT_TRANSITION; }
 
+		sLastLocalState = localState;
+		sLocalLevelActive = true;
 		sWasInFreeRoamLevel = true;
+
 		sAvatarSendTimer += timeElapsed;
 		if (sAvatarSendTimer >= AVATAR_SEND_INTERVAL)
 		{
 			sAvatarSendTimer = 0.0f;
+			// Send first 3 packets and every 15th packet reliably so state never gets stuck if UDP drops a frame
+			const bool reliable = (sAvatarSendCounter < 3) || ((sAvatarSendCounter % 15) == 0);
+			++sAvatarSendCounter;
 			if (freeRoamHost)
-				host->sendLocalAvatarState(localState);
+				host->sendLocalAvatarState(localState, reliable);
 			if (freeRoamClient)
-				client->sendLocalAvatarState(localState);
+				client->sendLocalAvatarState(localState, reliable);
 		}
+	}
 
-		// Render all remote players currently in the same Zone & Act
+	void computeAvatarScreenPos(EmulatorInterface& emulatorInterface, const netplay_mp::AvatarState& avatar, int& outPx, int& outPy)
+	{
 		const uint16 cameraX = emulatorInterface.readMemory16(0xffffee80);
 		const uint16 cameraY = emulatorInterface.readMemory16(0xffffee84);
-		const bool verticalWrap = (emulatorInterface.readMemory16(0xffffee18) != 0);
-		const int levelHeightBitmask = verticalWrap ? static_cast<int>(emulatorInterface.readMemory16(0xffffeeaa)) : 0;
+		int px = static_cast<int>(static_cast<uint16>(avatar.mPosX)) - static_cast<int>(cameraX);
+		int py = static_cast<int>(static_cast<uint16>(avatar.mPosY)) - static_cast<int>(cameraY);
 
-		for (int i = 0; i < 4; ++i)
+		// Level section fixes for AIZ 1 and ICZ 1 (same as GhostSync)
+		if ((avatar.mZoneAndAct & 0xff00) == 0x0000)
 		{
-			const netplay_mp::AvatarState& avatar = freeRoamHost ? host->getRemoteAvatar(i) : client->getRemoteAvatar(i);
-			if (!avatar.mValid || avatar.mZoneAndAct != localState.mZoneAndAct)
-				continue;
+			if (avatar.mFlags & netplay_mp::AVATAR_FLAG_ACT_TRANSITION) { px += 0x2f00; py += 0x80; }
+			if (sLastLocalState.mFlags & netplay_mp::AVATAR_FLAG_ACT_TRANSITION) { px -= 0x2f00; py -= 0x80; }
+		}
+		else if ((avatar.mZoneAndAct & 0xff00) == 0x0500)
+		{
+			if (avatar.mFlags & netplay_mp::AVATAR_FLAG_ACT_TRANSITION) { px += 0x6880; py -= 0x100; }
+			if (sLastLocalState.mFlags & netplay_mp::AVATAR_FLAG_ACT_TRANSITION) { px -= 0x6880; py += 0x100; }
+		}
 
-			int px = static_cast<int>(static_cast<uint16>(avatar.mPosX)) - static_cast<int>(cameraX);
-			int py = static_cast<int>(static_cast<uint16>(avatar.mPosY)) - static_cast<int>(cameraY);
-
-			// Level section fixes for AIZ 1 and ICZ 1 (same as GhostSync)
-			if ((avatar.mZoneAndAct & 0xff00) == 0x0000)
-			{
-				if (avatar.mFlags & netplay_mp::AVATAR_FLAG_ACT_TRANSITION) { px += 0x2f00; py += 0x80; }
-				if (localState.mFlags & netplay_mp::AVATAR_FLAG_ACT_TRANSITION) { px -= 0x2f00; py -= 0x80; }
-			}
-			else if ((avatar.mZoneAndAct & 0xff00) == 0x0500)
-			{
-				if (avatar.mFlags & netplay_mp::AVATAR_FLAG_ACT_TRANSITION) { px += 0x6880; py -= 0x100; }
-				if (localState.mFlags & netplay_mp::AVATAR_FLAG_ACT_TRANSITION) { px -= 0x6880; py += 0x100; }
-			}
-
-			// Consider vertical level wrap
-			if (verticalWrap && levelHeightBitmask > 0)
+		// Consider vertical level wrap
+		if (emulatorInterface.readMemory16(0xffffee18) != 0)
+		{
+			const int levelHeightBitmask = static_cast<int>(emulatorInterface.readMemory16(0xffffeeaa));
+			if (levelHeightBitmask > 0)
 			{
 				py &= levelHeightBitmask;
 				if (py >= levelHeightBitmask / 2)
 					py -= (levelHeightBitmask + 1);
 			}
+		}
+
+		outPx = px;
+		outPy = py;
+	}
+
+	void drawNetplayRemoteSprites()
+	{
+		if (!sLocalLevelActive)
+			return;
+
+		NetplayManager& netplay = NetplayManager::instance();
+		NetplayHost* host = netplay.getNetplayHost();
+		NetplayClient* client = netplay.getNetplayClient();
+		const bool freeRoamHost = (host != nullptr && host->isFreeRoamMode());
+		const bool freeRoamClient = (client != nullptr && client->isFreeRoamMode());
+		if (!freeRoamHost && !freeRoamClient)
+			return;
+
+		EmulatorInterface& emulatorInterface = EmulatorInterface::instance();
+		for (int i = 0; i < 4; ++i)
+		{
+			const netplay_mp::AvatarState& avatar = freeRoamHost ? host->getRemoteAvatar(i) : client->getRemoteAvatar(i);
+			if (!avatar.mValid || avatar.mZoneAndAct != sLastLocalState.mZoneAndAct)
+				continue;
+
+			int px = 0;
+			int py = 0;
+			computeAvatarScreenPos(emulatorInterface, avatar, px, py);
 
 			const float moveDirAngle = static_cast<float>(avatar.mMoveDirection) / 128.0f * PI_FLOAT;
 			uint8 renderFlags = avatar.mFlags & 0x03;
@@ -186,6 +233,105 @@ namespace
 				static_cast<uint32>(avatar.mPlayerIndex + 1)
 			);
 		}
+	}
+
+	void renderNetplayOverlay(Drawer& drawer)
+	{
+		if (!sLocalLevelActive)
+			return;
+
+		NetplayManager& netplay = NetplayManager::instance();
+		NetplayHost* host = netplay.getNetplayHost();
+		NetplayClient* client = netplay.getNetplayClient();
+		const bool freeRoamHost = (host != nullptr && host->isFreeRoamMode());
+		const bool freeRoamClient = (client != nullptr && client->isFreeRoamMode());
+		if (!freeRoamHost && !freeRoamClient)
+			return;
+
+		const int totalPlayers = freeRoamHost
+			? (host->getConnectedClientCount() + 1)
+			: ((client->getHostConnection().getState() == NetConnection::State::CONNECTED) ? 2 : 1);
+		const uint32 rxCount = freeRoamHost ? host->getAvatarPacketsReceived() : client->getAvatarPacketsReceived();
+
+		std::string remoteZoneText = "--";
+		for (int i = 0; i < 4; ++i)
+		{
+			const netplay_mp::AvatarState& avatar = freeRoamHost ? host->getRemoteAvatar(i) : client->getRemoteAvatar(i);
+			if (avatar.mValid && avatar.mZoneAndAct != 0xffff)
+			{
+				remoteZoneText = toHex4(avatar.mZoneAndAct);
+				break;
+			}
+		}
+
+		// Compact top-left live diagnostic badge so user can instantly verify connection, packets & stage match
+		const std::string statusLine = "MP " + std::to_string(totalPlayers) + "/4 | RX:" + std::to_string(rxCount) + " | Z:" + toHex4(sLastLocalState.mZoneAndAct) + "/" + remoteZoneText;
+		const Rectf screenRect = FTX::screenRect();
+		const int badgeX = static_cast<int>(screenRect.x) + 8;
+		const int badgeY = static_cast<int>(screenRect.y) + 8;
+		drawer.drawRect(Recti(badgeX, badgeY, 224, 16), Color(0.02f, 0.06f, 0.14f, 0.78f));
+		drawer.printText(global::mOxyfontTiny, Recti(badgeX + 4, badgeY + 4, 216, 10), statusLine, 5, (totalPlayers >= 2 && rxCount > 0) ? Color(0.45f, 1.0f, 0.55f, 1.0f) : Color(1.0f, 0.9f, 0.4f, 1.0f));
+
+		// Guaranteed floating P1-P4 player tags projected onto game viewport
+		const Vec2i gameSize = VideoOut::instance().getScreenRect().getSize();
+		if (gameSize.x <= 0 || gameSize.y <= 0)
+		{
+			drawer.performRendering();
+			return;
+		}
+
+		const Rectf viewRect = RenderUtils::getLetterBoxRect(screenRect, static_cast<float>(gameSize.x) / static_cast<float>(gameSize.y));
+		const float scaleX = viewRect.width / static_cast<float>(gameSize.x);
+		const float scaleY = viewRect.height / static_cast<float>(gameSize.y);
+		EmulatorInterface& emulatorInterface = EmulatorInterface::instance();
+
+		for (int i = 0; i < 4; ++i)
+		{
+			const netplay_mp::AvatarState& avatar = freeRoamHost ? host->getRemoteAvatar(i) : client->getRemoteAvatar(i);
+			if (!avatar.mValid || avatar.mZoneAndAct != sLastLocalState.mZoneAndAct)
+				continue;
+
+			int px = 0;
+			int py = 0;
+			computeAvatarScreenPos(emulatorInterface, avatar, px, py);
+
+			const bool offLeft   = (px < 8);
+			const bool offRight  = (px > gameSize.x - 8);
+			const bool offTop    = (py < 24);
+			const bool offBottom = (py > gameSize.y - 8);
+
+			const float clampedX = clamp(static_cast<float>(px), 16.0f, static_cast<float>(gameSize.x - 16));
+			const float clampedY = clamp(static_cast<float>(py - 26), 14.0f, static_cast<float>(gameSize.y - 16));
+			const int sx = static_cast<int>(viewRect.x + clampedX * scaleX);
+			const int sy = static_cast<int>(viewRect.y + clampedY * scaleY);
+
+			std::string tag = "P" + std::to_string(avatar.mPlayerIndex + 1);
+			if (offLeft)        tag = "< " + tag;
+			else if (offRight)  tag = tag + " >";
+			else if (offTop)    tag = "^ " + tag;
+			else if (offBottom) tag = tag + " v";
+
+			float tagR = 0.25f;
+			float tagG = 0.75f;
+			float tagB = 1.0f;
+			if (avatar.mCharacter == 1)      { tagR = 1.0f; tagG = 0.72f; tagB = 0.15f; }
+			else if (avatar.mCharacter == 2) { tagR = 1.0f; tagG = 0.3f;  tagB = 0.3f; }
+			const Color tagColor(tagR, tagG, tagB, 0.95f);
+
+			drawer.drawRect(Recti(sx - 18, sy - 7, 36, 13), Color(0.0f, 0.0f, 0.0f, 0.72f));
+			drawer.drawRect(Recti(sx - 18, sy + 5, 36, 2), tagColor);
+			drawer.printText(global::mOxyfontTiny, Recti(sx - 18, sy - 5, 36, 10), tag, 5, tagColor);
+
+			// Small center dot on exact remote player coordinates when visible on screen
+			if (!offLeft && !offRight && !offTop && !offBottom)
+			{
+				const int bodyX = static_cast<int>(viewRect.x + static_cast<float>(px) * scaleX);
+				const int bodyY = static_cast<int>(viewRect.y + static_cast<float>(py) * scaleY);
+				drawer.drawRect(Recti(bodyX - 4, bodyY - 4, 8, 8), Color(tagR, tagG, tagB, 0.7f));
+			}
+		}
+
+		drawer.performRendering();
 	}
 }
 
@@ -331,6 +477,9 @@ void GameApp::render()
 {
 	Drawer& drawer = EngineMain::instance().getDrawer();
 
+	// Submit remote player sprites right before rendering so Simulation::updateFrame() never clears them
+	drawNetplayRemoteSprites();
+
 	if (mDisclaimerVisibility > 0.0f)
 	{
 		const Rectf rect = RenderUtils::getLetterBoxRect(FTX::screenRect(), (float)mDisclaimerTexture.getWidth() / (float)mDisclaimerTexture.getHeight());
@@ -342,6 +491,9 @@ void GameApp::render()
 	}
 
 	GuiBase::render();
+
+	// Render guaranteed floating P1-P4 markers & live MP diagnostic badge on top of game frame
+	renderNetplayOverlay(drawer);
 }
 
 void GameApp::onStartGame()
