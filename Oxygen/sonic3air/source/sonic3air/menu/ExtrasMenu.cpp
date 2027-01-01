@@ -33,6 +33,7 @@ namespace
 	static constexpr uint32 MP_EDIT_NICK    = 0x2001;
 	static constexpr uint32 MP_EDIT_ROOM    = 0x2002;
 	static constexpr uint32 MP_EDIT_IP      = 0x2003;
+	static constexpr uint32 MP_TOGGLE_MODE  = 0x2004;
 	static constexpr uint32 MP_HOST_DIRECT  = 0x2010;
 	static constexpr uint32 MP_JOIN_DIRECT  = 0x2011;
 	static constexpr uint32 MP_HOST_SERVER  = 0x2012;
@@ -48,6 +49,7 @@ namespace
 	static std::string sCustomNickname = "Player";
 	static std::string sCustomRoomCode = "SALA-MP-01";
 	static std::string sCustomHostIp   = "192.168.0.10";
+	static bool sFreeRoamMode          = true;
 
 	static const char* MP_GRID_UPPER[4] = {
 		"ABCDEFGHIJ",
@@ -290,6 +292,7 @@ void ExtrasMenu::rebuildMultiplayerTab()
 	entries.addEntry("NICK: " + sCustomNickname, MP_EDIT_NICK);
 	entries.addEntry("SALA: " + sCustomRoomCode, MP_EDIT_ROOM);
 	entries.addEntry("IP HOST: " + sCustomHostIp, MP_EDIT_IP);
+	entries.addEntry(sFreeRoamMode ? "MODO: CO-OP LIVRE" : "MODO: LOCKSTEP", MP_TOGGLE_MODE);
 	entries.addEntry("CRIAR SALA (WI-FI / LAN)", MP_HOST_DIRECT);
 	entries.addEntry("ENTRAR (WI-FI / IP)", MP_JOIN_DIRECT);
 	entries.addEntry("CRIAR SALA (SERVIDOR)", MP_HOST_SERVER);
@@ -308,11 +311,13 @@ void ExtrasMenu::syncCredentialsToActiveSession()
 	{
 		host->setRoomCode(sCustomRoomCode);
 		host->setLocalNickname(sCustomNickname);
+		host->setFreeRoamMode(sFreeRoamMode);
 	}
 	if (NetplayClient* client = netplay.getNetplayClient())
 	{
 		client->setRoomCode(sCustomRoomCode);
 		client->setLocalNickname(sCustomNickname);
+		client->setFreeRoamMode(sFreeRoamMode);
 	}
 }
 
@@ -652,6 +657,16 @@ void ExtrasMenu::handleMultiplayerAction(uint32 actionId)
 			openTextEditor(TextEditTarget::HOST_IP);
 			break;
 
+		case MP_TOGGLE_MODE:
+			sFreeRoamMode = !sFreeRoamMode;
+			syncCredentialsToActiveSession();
+			mMpStatusText = sFreeRoamMode
+				? "CO-OP LIVRE: escolha seu personagem!"
+				: "LOCKSTEP: divide a tela do Player 1";
+			rebuildMultiplayerTab();
+			playMenuSound(0xb7);
+			break;
+
 		case MP_HOST_DIRECT:
 		{
 			if (netplay.setupAsHost(false, MP_DEFAULT_PORT))
@@ -661,6 +676,7 @@ void ExtrasMenu::handleMultiplayerAction(uint32 actionId)
 					host->setRoomCode(roomCode);
 					host->setLocalNickname(nickname);
 					host->setDirectLanMode(true);
+					host->setFreeRoamMode(sFreeRoamMode);
 				}
 				mMpStatusText = "Host LAN porta " + std::to_string(MP_DEFAULT_PORT) + " aberta!";
 				playMenuSound(0x63);
@@ -687,6 +703,7 @@ void ExtrasMenu::handleMultiplayerAction(uint32 actionId)
 			{
 				client->setRoomCode(roomCode);
 				client->setLocalNickname(nickname);
+				client->setFreeRoamMode(sFreeRoamMode);
 				mMpStatusText = "Conectando em " + targetIp + ":" + std::to_string(MP_DEFAULT_PORT);
 				playMenuSound(0x63);
 			}
@@ -706,6 +723,7 @@ void ExtrasMenu::handleMultiplayerAction(uint32 actionId)
 				{
 					host->setRoomCode(roomCode);
 					host->setLocalNickname(nickname);
+					host->setFreeRoamMode(sFreeRoamMode);
 					host->registerAtServer();
 				}
 				mMpStatusText = "Tentando servidor: " + roomCode;
@@ -726,6 +744,7 @@ void ExtrasMenu::handleMultiplayerAction(uint32 actionId)
 			{
 				client->setRoomCode(roomCode);
 				client->setLocalNickname(nickname);
+				client->setFreeRoamMode(sFreeRoamMode);
 				mMpStatusText = "Tentando servidor: " + roomCode;
 				playMenuSound(0x63);
 			}
@@ -778,34 +797,38 @@ void ExtrasMenu::update(float timeElapsed)
 {
 	GameMenuBase::update(timeElapsed);
 
-	// Ensure Netplay sockets & timeouts keep advancing while waiting inside Multiplayer menu
+	// Ensure Netplay sockets & timeouts keep advancing while waiting inside Multiplayer menu (Lockstep only; CO-OP LIVRE pumps in GameApp::update)
 	if (mActiveTab == Tab::Id::MULTIPLAYER)
 	{
 		NetplayManager& netplay = NetplayManager::instance();
 		NetplayHost* host = netplay.getNetplayHost();
 		NetplayClient* client = netplay.getNetplayClient();
-		const bool hostActiveWaiting = (host != nullptr && host->getHostState() != NetplayHost::HostState::GAME_RUNNING);
-		const bool clientActiveWaiting = (client != nullptr && client->getState() != NetplayClient::State::GAME_RUNNING);
-		if (hostActiveWaiting || clientActiveWaiting)
+		const bool freeRoamActive = (host != nullptr && host->isFreeRoamMode()) || (client != nullptr && client->isFreeRoamMode());
+		if (!freeRoamActive)
 		{
-			netplay.updateConnections(timeElapsed);
-		}
-
-		// Ensure GameView is faded in once Netplay starts (prevents black screen on client)
-		static bool sNetplayGameViewUnfaded = false;
-		const bool netplayRunning = (host != nullptr && host->getHostState() == NetplayHost::HostState::GAME_RUNNING) ||
-									(client != nullptr && client->getState() == NetplayClient::State::GAME_RUNNING);
-		if (netplayRunning)
-		{
-			if (!sNetplayGameViewUnfaded)
+			const bool hostActiveWaiting = (host != nullptr && host->getHostState() != NetplayHost::HostState::GAME_RUNNING);
+			const bool clientActiveWaiting = (client != nullptr && client->getState() != NetplayClient::State::GAME_RUNNING);
+			if (hostActiveWaiting || clientActiveWaiting)
 			{
-				GameApp::instance().getGameView().setFadedIn();
-				sNetplayGameViewUnfaded = true;
+				netplay.updateConnections(timeElapsed);
 			}
-		}
-		else
-		{
-			sNetplayGameViewUnfaded = false;
+
+			// Ensure GameView is faded in once Lockstep Netplay starts (prevents black screen on client)
+			static bool sNetplayGameViewUnfaded = false;
+			const bool netplayRunning = (host != nullptr && host->getHostState() == NetplayHost::HostState::GAME_RUNNING) ||
+										(client != nullptr && client->getState() == NetplayClient::State::GAME_RUNNING);
+			if (netplayRunning)
+			{
+				if (!sNetplayGameViewUnfaded)
+				{
+					GameApp::instance().getGameView().setFadedIn();
+					sNetplayGameViewUnfaded = true;
+				}
+			}
+			else
+			{
+				sNetplayGameViewUnfaded = false;
+			}
 		}
 	}
 
@@ -1009,20 +1032,29 @@ void ExtrasMenu::render()
 			const NetplayClient* client = netplay.getNetplayClient();
 
 			std::string liveStatus = mMpStatusText;
-			std::string detailLine = "Sem dupla: use Sonic/Tails/Knuckles sozinho | IP 127.0.0.1";
+			std::string detailLine = sFreeRoamMode
+				? "CO-OP LIVRE: escolha char e quebre monitores!"
+				: "LOCKSTEP: Sonic/Tails/Knuckles sozinho | IP 127.0.0.1";
 
 			if (host != nullptr)
 			{
+				const int clientCount = host->getConnectedClientCount();
 				switch (host->getHostState())
 				{
 					case NetplayHost::HostState::NONE:
-						liveStatus = "Host LAN porta " + std::to_string(MP_DEFAULT_PORT) + ": aguardando...";
+						if (host->isFreeRoamMode() && clientCount > 0)
+							liveStatus = "Conectado! Volte (B) e escolha seu personagem!";
+						else
+							liveStatus = "Host LAN porta " + std::to_string(MP_DEFAULT_PORT) + ": aguardando...";
 						break;
 					case NetplayHost::HostState::CONNECT_TO_SERVER:
 						liveStatus = "Host: conectando ao servidor...";
 						break;
 					case NetplayHost::HostState::REGISTERED:
-						liveStatus = "Host: aguardando jogadores";
+						if (host->isFreeRoamMode() && clientCount > 0)
+							liveStatus = "Conectado! Volte (B) e escolha seu personagem!";
+						else
+							liveStatus = "Host: aguardando jogadores";
 						break;
 					case NetplayHost::HostState::GAME_RUNNING:
 						liveStatus = "Host: partida iniciada!";
@@ -1033,7 +1065,7 @@ void ExtrasMenu::render()
 					default:
 						break;
 				}
-				detailLine = "Conectados: " + std::to_string(host->getConnectedClientCount() + 1) + "/4  |  Sala: " + sCustomRoomCode;
+				detailLine = "Conectados: " + std::to_string(clientCount + 1) + "/4  |  " + (host->isFreeRoamMode() ? "CO-OP LIVRE" : "LOCKSTEP");
 			}
 			else if (client != nullptr)
 			{
@@ -1050,7 +1082,9 @@ void ExtrasMenu::render()
 						liveStatus = "Conectando em " + sCustomHostIp + " (" + std::to_string(secs) + "s)...";
 						break;
 					case NetplayClient::State::CONNECTED:
-						liveStatus = "Cliente: conectado ao host!";
+						liveStatus = client->isFreeRoamMode()
+							? "Conectado! Volte (B) e escolha seu personagem!"
+							: "Cliente: conectado ao host!";
 						break;
 					case NetplayClient::State::GAME_RUNNING:
 						liveStatus = "Cliente: partida iniciada!";
@@ -1061,7 +1095,9 @@ void ExtrasMenu::render()
 					default:
 						break;
 				}
-				detailLine = "Ping(f): " + std::to_string(client->getCurrentLatency()) + "  |  Sala: " + sCustomRoomCode;
+				detailLine = client->isFreeRoamMode()
+					? ("CO-OP LIVRE  |  Sala: " + sCustomRoomCode)
+					: ("Ping(f): " + std::to_string(client->getCurrentLatency()) + "  |  Sala: " + sCustomRoomCode);
 			}
 
 			drawer.printText(global::mSonicFontB, Vec2i(baseX, py + 4), "NETPLAY 4 JOGADORES", 5, Color(0.55f, 0.8f, 1.0f, tabAlpha));
