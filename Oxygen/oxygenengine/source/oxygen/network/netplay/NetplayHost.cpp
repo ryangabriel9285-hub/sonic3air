@@ -330,6 +330,7 @@ void NetplayHost::startGame()
 		connection->sendPacket(packet, NetConnection::SendFlags::NONE, &connection->mStartGamePacketID);
 	}
 
+	mInputHistory.clear();
 	mInputChecksum = rmx::startFNV1a_32();
 	mRegularInputChecksum = mInputChecksum;
 	mRegularChecksumFrameNumber = 0;
@@ -338,6 +339,23 @@ void NetplayHost::startGame()
 	mHostState = HostState::GAME_RUNNING;
 
 	EngineMain::getDelegate().onStartNetplayGame(true);
+
+	// Send frame 0 reliably right after StartGamePacket so clients never block black on frame 0
+	GameStateIncrementPacket initialFrame;
+	initialFrame.mGameplayState = netplay_mp::GAMEPLAY_STATE_RUNNING;
+	initialFrame.mPacketFlags = 0;
+	initialFrame.mFrameNumber = 0;
+	initialFrame.mNumFrames = 1;
+	initialFrame.mNumPlayers = static_cast<uint8>(MAX_PLAYERS);
+	initialFrame.mInputs.assign(MAX_PLAYERS, 0);
+	initialFrame.mLastClientReceivedFrame = 0;
+	for (PlayerConnection* connection : mPlayerConnections)
+	{
+		if (connection != nullptr && connection->getState() == NetConnection::State::CONNECTED)
+		{
+			connection->sendPacket(initialFrame, NetConnection::SendFlags::NONE);
+		}
+	}
 }
 
 void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)

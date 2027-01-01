@@ -100,6 +100,8 @@ private:
 	std::deque<ReceivedFrame> mReceivedFrames;
 	uint32 mNextFrameNumber = 0;
 	int mCurrentLatency = 0;
+	bool mHasReceivedAnyGamePacket = false;
+	int mStallFrameChecks = 0;
 
 	uint32 mInputChecksum = 0;
 	uint32 mRegularInputChecksum = 0;

@@ -181,8 +181,25 @@ bool NetplayClient::canBeginNextFrame(uint32 frameNumber)
 {
 	if (mHostPaused)
 		return false;
+
+	// Never freeze black on frame 0 before the very first packet arrives
+	if (!mHasReceivedAnyGamePacket && frameNumber < 2)
+		return true;
+
 	if (frameNumber >= mNextFrameNumber)
+	{
+		// Anti-freeze guard for Android split-screen / UDP packet loss:
+		// if host stops sending briefly, step forward instead of freezing on a black screen
+		++mStallFrameChecks;
+		if (mStallFrameChecks >= 15)
+		{
+			mStallFrameChecks = 0;
+			return true;
+		}
 		return false;
+	}
+
+	mStallFrameChecks = 0;
 	return true;
 }
 
@@ -273,8 +290,19 @@ bool NetplayClient::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 				}
 			}
 
-			if (packet.mFrameNumber < mNextFrameNumber)
+			mHasReceivedAnyGamePacket = true;
+			mStallFrameChecks = 0;
+
+			// If host restarted a level/simulation with a much lower frame number, re-sync cleanly
+			if (packet.mFrameNumber + 30 < mNextFrameNumber)
+			{
+				mReceivedFrames.clear();
+				mNextFrameNumber = packet.mFrameNumber;
+			}
+			else if (packet.mFrameNumber < mNextFrameNumber)
+			{
 				return true;
+			}
 
 			if (packet.mNumPlayers == 0 || packet.mNumPlayers > MAX_PLAYERS)
 				return true;
@@ -359,8 +387,11 @@ void NetplayClient::startGame(const StartGamePacket& packet)
 	for (int k = 0; k < 4; ++k)
 		rngState[k] = packet.mRNGState[k];
 
-	VectorBinarySerializer serializer(true, packet.mSerializedGameSettings);
-	EngineMain::getDelegate().serializeGameSettings(serializer);
+	if (!packet.mSerializedGameSettings.empty())
+	{
+		VectorBinarySerializer serializer(true, packet.mSerializedGameSettings);
+		EngineMain::getDelegate().serializeGameSettings(serializer);
+	}
 
 	for (int i = 0; i < MAX_PLAYERS; ++i)
 	{
@@ -374,6 +405,8 @@ void NetplayClient::startGame(const StartGamePacket& packet)
 	mRegularChecksumFrameNumber = 0;
 	mHostPaused = false;
 	mDesyncDetected = false;
+	mHasReceivedAnyGamePacket = false;
+	mStallFrameChecks = 0;
 	mLocalInputHistory.clear();
 	mReceivedFrames.clear();
 	mNextFrameNumber = packet.mFirstFrameNumber;
