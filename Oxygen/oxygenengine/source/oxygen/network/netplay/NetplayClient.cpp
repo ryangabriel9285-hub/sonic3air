@@ -182,16 +182,14 @@ bool NetplayClient::canBeginNextFrame(uint32 frameNumber)
 	if (mHostPaused)
 		return false;
 
-	// Never freeze black on frame 0 before the very first packet arrives
-	if (!mHasReceivedAnyGamePacket && frameNumber < 2)
-		return true;
-
 	if (frameNumber >= mNextFrameNumber)
 	{
-		// Anti-freeze guard for Android split-screen / UDP packet loss:
-		// if host stops sending briefly, step forward instead of freezing on a black screen
+		// Wait cleanly for real host packets so lockstep stays deterministic without desync.
+		// Before the first packet arrives, allow frame 0 after ~0.5s so screen never stays black forever.
+		// During gameplay, only break lockstep after ~2s of silence (e.g. Android paused host in split-screen).
+		const int maxWaitChecks = (!mHasReceivedAnyGamePacket && frameNumber == 0) ? 30 : 120;
 		++mStallFrameChecks;
-		if (mStallFrameChecks >= 15)
+		if (mStallFrameChecks >= maxWaitChecks)
 		{
 			mStallFrameChecks = 0;
 			return true;
@@ -284,8 +282,8 @@ bool NetplayClient::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 				{
 					if (mRegularInputChecksum != packet.mHostChecksum)
 					{
+						// Do NOT call RMX_ERROR here: on Android it opens a blocking AlertDialog that freezes the client
 						mDesyncDetected = true;
-						RMX_ERROR("Netplay MP desync detected at frame " << mRegularChecksumFrameNumber, );
 					}
 				}
 			}
@@ -315,8 +313,8 @@ bool NetplayClient::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 			const size_t numFramesToCopy = std::min<size_t>(currentFramesGap, packet.mNumFrames);
 			if (numFramesToCopy < currentFramesGap)
 			{
+				// Do NOT call RMX_ERROR here: on Android it opens a blocking AlertDialog that causes worse desync
 				mDesyncDetected = true;
-				RMX_ERROR("Warning: Complete game state desync!", );
 				mReceivedFrames.clear();
 			}
 

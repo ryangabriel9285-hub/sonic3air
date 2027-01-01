@@ -339,23 +339,6 @@ void NetplayHost::startGame()
 	mHostState = HostState::GAME_RUNNING;
 
 	EngineMain::getDelegate().onStartNetplayGame(true);
-
-	// Send frame 0 reliably right after StartGamePacket so clients never block black on frame 0
-	GameStateIncrementPacket initialFrame;
-	initialFrame.mGameplayState = netplay_mp::GAMEPLAY_STATE_RUNNING;
-	initialFrame.mPacketFlags = 0;
-	initialFrame.mFrameNumber = 0;
-	initialFrame.mNumFrames = 1;
-	initialFrame.mNumPlayers = static_cast<uint8>(MAX_PLAYERS);
-	initialFrame.mInputs.assign(MAX_PLAYERS, 0);
-	initialFrame.mLastClientReceivedFrame = 0;
-	for (PlayerConnection* connection : mPlayerConnections)
-	{
-		if (connection != nullptr && connection->getState() == NetConnection::State::CONNECTED)
-		{
-			connection->sendPacket(initialFrame, NetConnection::SendFlags::NONE);
-		}
-	}
 }
 
 void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
@@ -419,7 +402,7 @@ void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 		return;
 
 	const size_t numPlayers = MAX_PLAYERS;
-	const size_t numFrames = std::min<size_t>(mInputHistory.size(), 30);
+	const size_t numFrames = std::min<size_t>(mInputHistory.size(), 12);
 
 	GameStateIncrementPacket packet;
 	packet.mGameplayState = mIsPaused ? netplay_mp::GAMEPLAY_STATE_PAUSED : netplay_mp::GAMEPLAY_STATE_RUNNING;
@@ -430,8 +413,8 @@ void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 	packet.mInputs.resize(numPlayers * numFrames);
 
 	{
-		int reverseFrameCount = 1;
-		for (auto it = mInputHistory.rbegin(); it != mInputHistory.rend(); ++it)
+		size_t reverseFrameCount = 1;
+		for (auto it = mInputHistory.rbegin(); it != mInputHistory.rend() && reverseFrameCount <= numFrames; ++it)
 		{
 			uint16* input = &packet.mInputs[(numFrames - reverseFrameCount) * numPlayers];
 			for (size_t playerIndex = 0; playerIndex < numPlayers; ++playerIndex)
@@ -443,20 +426,21 @@ void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 		}
 	}
 
-	if (mRegularChecksumFrameNumber > 0 && (frameNumber % 60) == 0)
+	if (mRegularChecksumFrameNumber > 0 && (frameNumber % 120) == 0)
 	{
 		packet.mPacketFlags |= netplay_mp::FLAG_HAS_CHECKSUM;
 		packet.mHostChecksum = mRegularInputChecksum;
 		packet.mHostChecksumFrame = static_cast<uint32>(mRegularChecksumFrameNumber);
 	}
 
-	if (mNicknamesDirty || (frameNumber % 120) == 0)
+	if (mNicknamesDirty || (frameNumber % 300) == 0)
 	{
 		packet.mPacketFlags |= netplay_mp::FLAG_HAS_NICKNAMES;
 		rebuildNicknameList(packet.mPlayerNicknames);
 		mNicknamesDirty = false;
 	}
 
+	const NetConnection::SendFlags sendFlags = (frameNumber < 3) ? NetConnection::SendFlags::NONE : NetConnection::SendFlags::UNRELIABLE;
 	for (PlayerConnection* playerConnection : activeConnections)
 	{
 		packet.mLastClientReceivedFrame = playerConnection->mLastReceivedFrameNumber;
@@ -464,7 +448,7 @@ void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 			? static_cast<int>(frameNumber - playerConnection->mLastReceivedFrameNumber)
 			: 0;
 
-		playerConnection->sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
+		playerConnection->sendPacket(packet, sendFlags);
 	}
 }
 
