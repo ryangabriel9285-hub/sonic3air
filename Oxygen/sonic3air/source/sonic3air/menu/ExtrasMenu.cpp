@@ -790,6 +790,23 @@ void ExtrasMenu::update(float timeElapsed)
 		{
 			netplay.updateConnections(timeElapsed);
 		}
+
+		// Ensure GameView is faded in once Netplay starts (prevents black screen on client)
+		static bool sNetplayGameViewUnfaded = false;
+		const bool netplayRunning = (host != nullptr && host->getHostState() == NetplayHost::HostState::GAME_RUNNING) ||
+									(client != nullptr && client->getState() == NetplayClient::State::GAME_RUNNING);
+		if (netplayRunning)
+		{
+			if (!sNetplayGameViewUnfaded)
+			{
+				GameApp::instance().getGameView().setFadedIn();
+				sNetplayGameViewUnfaded = true;
+			}
+		}
+		else
+		{
+			sNetplayGameViewUnfaded = false;
+		}
 	}
 
 	mActiveTabAnimated += clamp((float)mActiveTab - mActiveTabAnimated, -timeElapsed * 4.0f, timeElapsed * 4.0f);
