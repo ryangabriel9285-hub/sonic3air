@@ -69,6 +69,16 @@ void NetplayHost::setDirectLanMode(bool enabled)
 	mServerConnectTimer = 0.0f;
 }
 
+void NetplayHost::setFreeRoamMode(bool enabled)
+{
+	mFreeRoamMode = enabled;
+	if (enabled)
+	{
+		for (int i = 0; i < MAX_PLAYERS; ++i)
+			mRemoteAvatars[i] = netplay_mp::AvatarState();
+	}
+}
+
 int NetplayHost::getConnectedClientCount() const
 {
 	int count = 0;
@@ -88,6 +98,55 @@ const std::string& NetplayHost::getPlayerNickname(int playerIndex) const
 	if (playerIndex < 0 || playerIndex >= MAX_PLAYERS)
 		return EMPTY_STRING;
 	return mPlayerNicknames[playerIndex];
+}
+
+const netplay_mp::AvatarState& NetplayHost::getRemoteAvatar(int playerIndex) const
+{
+	static const netplay_mp::AvatarState EMPTY_AVATAR;
+	if (playerIndex < 0 || playerIndex >= MAX_PLAYERS)
+		return EMPTY_AVATAR;
+	return mRemoteAvatars[playerIndex];
+}
+
+void NetplayHost::sendLocalAvatarState(const netplay_mp::AvatarState& state)
+{
+	if (!mFreeRoamMode)
+		return;
+
+	PlayerAvatarStatePacket packet;
+	packet.mPlayerIndex = 0;
+	packet.mCharacter = state.mCharacter;
+	packet.mZoneAndAct = state.mZoneAndAct;
+	packet.mFrameCounter = state.mFrameCounter;
+	packet.mPosX = state.mPosX;
+	packet.mPosY = state.mPosY;
+	packet.mSprite = state.mSprite;
+	packet.mRotation = state.mRotation;
+	packet.mMoveDirection = state.mMoveDirection;
+	packet.mFlags = state.mFlags;
+
+	for (PlayerConnection* connection : mPlayerConnections)
+	{
+		if (connection != nullptr && connection->getState() == NetConnection::State::CONNECTED)
+		{
+			connection->sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
+		}
+	}
+}
+
+void NetplayHost::tickRemoteAvatars()
+{
+	for (int i = 1; i < MAX_PLAYERS; ++i)
+	{
+		if (mRemoteAvatars[i].mValid)
+		{
+			++mRemoteAvatars[i].mAgeFrames;
+			if (mRemoteAvatars[i].mAgeFrames > 300)
+			{
+				mRemoteAvatars[i] = netplay_mp::AvatarState();
+			}
+		}
+	}
 }
 
 void NetplayHost::registerAtServer()
@@ -178,6 +237,7 @@ void NetplayHost::destroyNetConnection(NetConnection& connection)
 			if (playerConnection->mPlayerIndex > 0 && playerConnection->mPlayerIndex < MAX_PLAYERS)
 			{
 				mPlayerNicknames[playerConnection->mPlayerIndex].clear();
+				mRemoteAvatars[playerConnection->mPlayerIndex] = netplay_mp::AvatarState();
 				mNicknamesDirty = true;
 			}
 			break;
@@ -195,7 +255,7 @@ void NetplayHost::updateConnection(float deltaSeconds)
 		case HostState::NONE:
 		{
 			// Direct Wi-Fi / LAN mode stays in HostState::NONE until a client completes the handshake
-			if (getConnectedClientCount() > 0)
+			if (!mFreeRoamMode && getConnectedClientCount() > 0)
 			{
 				startGame();
 			}
@@ -241,7 +301,7 @@ void NetplayHost::updateConnection(float deltaSeconds)
 				}
 			}
 
-			if (getConnectedClientCount() > 0)
+			if (!mFreeRoamMode && getConnectedClientCount() > 0)
 			{
 				startGame();
 			}
@@ -343,7 +403,7 @@ void NetplayHost::startGame()
 
 void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 {
-	if (mHostState != HostState::GAME_RUNNING)
+	if (mFreeRoamMode || mHostState != HostState::GAME_RUNNING)
 		return;
 
 	std::vector<PlayerConnection*> activeConnections;
@@ -506,6 +566,43 @@ bool NetplayHost::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 
 				connection.mLastReceivedFrameNumber = packet.mFrameNumber;
 				connection.mLastReceivedInput = packet.mInputs.back();
+			}
+
+			return true;
+		}
+
+		case PlayerAvatarStatePacket::PACKET_TYPE:
+		{
+			PlayerAvatarStatePacket packet;
+			if (!evaluation.readPacket(packet))
+				return false;
+
+			PlayerConnection& connection = static_cast<PlayerConnection&>(evaluation.mConnection);
+			if (connection.mPlayerIndex > 0 && connection.mPlayerIndex < MAX_PLAYERS)
+			{
+				netplay_mp::AvatarState& avatar = mRemoteAvatars[connection.mPlayerIndex];
+				avatar.mValid = true;
+				avatar.mPlayerIndex = connection.mPlayerIndex;
+				avatar.mCharacter = packet.mCharacter;
+				avatar.mZoneAndAct = packet.mZoneAndAct;
+				avatar.mFrameCounter = packet.mFrameCounter;
+				avatar.mPosX = packet.mPosX;
+				avatar.mPosY = packet.mPosY;
+				avatar.mSprite = packet.mSprite;
+				avatar.mRotation = packet.mRotation;
+				avatar.mMoveDirection = packet.mMoveDirection;
+				avatar.mFlags = packet.mFlags;
+				avatar.mAgeFrames = 0;
+
+				// Stamp authoritative slot index and relay to all other connected clients
+				packet.mPlayerIndex = connection.mPlayerIndex;
+				for (PlayerConnection* other : mPlayerConnections)
+				{
+					if (other != nullptr && other != &connection && other->getState() == NetConnection::State::CONNECTED)
+					{
+						other->sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
+					}
+				}
 			}
 
 			return true;

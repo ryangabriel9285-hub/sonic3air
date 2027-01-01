@@ -12,6 +12,8 @@
 #include "oxygen_netcore/network/NetConnection.h"
 #include "oxygen_netcore/serverclient/NetplaySetupPackets.h"
 
+#include "oxygen/network/netplay/NetplayPackets.h"
+
 class ControlsIn;
 class NetplayManager;
 struct StartGamePacket;
@@ -53,7 +55,12 @@ public:
 
 	void setRoomCode(std::string_view roomCode);
 	void setLocalNickname(std::string_view nickname);
+	void setFreeRoamMode(bool enabled);
+	inline bool isFreeRoamMode() const { return mFreeRoamMode; }
 	const std::string& getPlayerNickname(int playerIndex) const;
+	const netplay_mp::AvatarState& getRemoteAvatar(int playerIndex) const;
+	void sendLocalAvatarState(const netplay_mp::AvatarState& state);
+	void tickRemoteAvatars();
 
 	void joinViaServer();
 	void connectDirectlyToHost(std::string_view ip, uint16 port);
@@ -93,9 +100,11 @@ private:
 	std::string mFailReason;
 	float mConnectTimer = 0.0f;
 	bool mNicknameDirty = true;
+	bool mFreeRoamMode = true;
 	bool mHostPaused = false;
 	bool mDesyncDetected = false;
 
+	netplay_mp::AvatarState mRemoteAvatars[MAX_PLAYERS];
 	std::deque<uint16> mLocalInputHistory;
 	std::deque<ReceivedFrame> mReceivedFrames;
 	uint32 mNextFrameNumber = 0;

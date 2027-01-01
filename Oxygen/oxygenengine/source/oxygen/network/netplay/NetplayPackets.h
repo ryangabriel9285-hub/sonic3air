@@ -28,6 +28,28 @@ namespace netplay_mp
 	static const uint8 FLAG_HAS_NICKNAMES = 0x01;
 	static const uint8 FLAG_HAS_CHECKSUM = 0x02;
 
+	static const uint8 AVATAR_FLAG_FLIP_X         = 0x01;
+	static const uint8 AVATAR_FLAG_FLIP_Y         = 0x02;
+	static const uint8 AVATAR_FLAG_PRIORITY       = 0x04;
+	static const uint8 AVATAR_FLAG_LAYER          = 0x08;
+	static const uint8 AVATAR_FLAG_ACT_TRANSITION = 0x10;
+
+	struct AvatarState
+	{
+		bool mValid = false;
+		uint8 mPlayerIndex = 0;
+		uint8 mCharacter = 0;
+		uint16 mZoneAndAct = 0xffff;
+		uint16 mFrameCounter = 0;
+		int16 mPosX = 0;
+		int16 mPosY = 0;
+		uint16 mSprite = 0;
+		uint8 mRotation = 0;
+		uint8 mMoveDirection = 0;
+		uint8 mFlags = 0;
+		uint16 mAgeFrames = 0;
+	};
+
 	inline void serializeStringSafe(VectorBinarySerializer& serializer, std::string& value, uint8 maxLen = MAX_NICKNAME_LENGTH)
 	{
 		if (serializer.isReading())
@@ -225,6 +247,43 @@ struct PlayerInputIncrementPacket : public highlevel::PacketBase
 		if ((mPacketFlags & netplay_mp::FLAG_HAS_NICKNAMES) != 0)
 		{
 			netplay_mp::serializeStringSafe(serializer, mPlayerNickname);
+		}
+	}
+};
+
+
+// Bidirectional in CO-OP LIVRE mode (independent camera + avatar sync, ~15 bytes UDP payload)
+struct PlayerAvatarStatePacket : public highlevel::PacketBase
+{
+	HIGHLEVEL_PACKET_DEFINE_PACKET_TYPE("PlayerAvatarStatePacket");
+
+	uint8 mPlayerIndex = 0;
+	uint8 mCharacter = 0;
+	uint16 mZoneAndAct = 0xffff;
+	uint16 mFrameCounter = 0;
+	int16 mPosX = 0;
+	int16 mPosY = 0;
+	uint16 mSprite = 0;
+	uint8 mRotation = 0;
+	uint8 mMoveDirection = 0;
+	uint8 mFlags = 0;
+
+	virtual void serializeContent(VectorBinarySerializer& serializer, uint8 protocolVersion) override
+	{
+		serializer.serialize(mPlayerIndex);
+		serializer.serialize(mCharacter);
+		serializer.serialize(mZoneAndAct);
+		serializer.serialize(mFrameCounter);
+		serializer.serialize(mPosX);
+		serializer.serialize(mPosY);
+		serializer.serialize(mSprite);
+		serializer.serialize(mRotation);
+		serializer.serialize(mMoveDirection);
+		serializer.serialize(mFlags);
+
+		if (serializer.isReading() && mPlayerIndex >= netplay_mp::MAX_PLAYERS_LIMIT)
+		{
+			serializer.setError();
 		}
 	}
 };

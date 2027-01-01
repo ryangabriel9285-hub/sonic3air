@@ -67,9 +67,14 @@ public:
 	void setGameplayPaused(bool paused);
 	void setDirectLanMode(bool enabled);
 	inline bool isDirectLanMode() const { return mDirectLanMode; }
+	void setFreeRoamMode(bool enabled);
+	inline bool isFreeRoamMode() const { return mFreeRoamMode; }
 	int getConnectedClientCount() const;
 	inline const std::string& getFailReason() const { return mFailReason; }
 	const std::string& getPlayerNickname(int playerIndex) const;
+	const netplay_mp::AvatarState& getRemoteAvatar(int playerIndex) const;
+	void sendLocalAvatarState(const netplay_mp::AvatarState& state);
+	void tickRemoteAvatars();
 	uint64 getSessionID() const { return mSessionID; }
 
 	void registerAtServer();
@@ -106,9 +111,11 @@ private:
 	std::string mFailReason;
 	float mServerConnectTimer = 0.0f;
 	bool mDirectLanMode = false;
+	bool mFreeRoamMode = true;
 	bool mIsPaused = false;
 	bool mNicknamesDirty = true;
 
+	netplay_mp::AvatarState mRemoteAvatars[MAX_PLAYERS];
 	std::vector<ConnectingPlayer> mConnectingPlayers;
 	std::vector<PlayerConnection*> mPlayerConnections;
 	std::deque<InputFrame> mInputHistory;

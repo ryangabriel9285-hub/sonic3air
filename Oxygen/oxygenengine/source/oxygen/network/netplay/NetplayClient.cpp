@@ -50,12 +50,65 @@ void NetplayClient::setLocalNickname(std::string_view nickname)
 	mNicknameDirty = true;
 }
 
+void NetplayClient::setFreeRoamMode(bool enabled)
+{
+	mFreeRoamMode = enabled;
+	if (enabled)
+	{
+		for (int i = 0; i < MAX_PLAYERS; ++i)
+			mRemoteAvatars[i] = netplay_mp::AvatarState();
+	}
+}
+
 const std::string& NetplayClient::getPlayerNickname(int playerIndex) const
 {
 	static const std::string EMPTY_STRING;
 	if (playerIndex < 0 || playerIndex >= MAX_PLAYERS)
 		return EMPTY_STRING;
 	return mPlayerNicknames[playerIndex];
+}
+
+const netplay_mp::AvatarState& NetplayClient::getRemoteAvatar(int playerIndex) const
+{
+	static const netplay_mp::AvatarState EMPTY_AVATAR;
+	if (playerIndex < 0 || playerIndex >= MAX_PLAYERS)
+		return EMPTY_AVATAR;
+	return mRemoteAvatars[playerIndex];
+}
+
+void NetplayClient::sendLocalAvatarState(const netplay_mp::AvatarState& state)
+{
+	if (!mFreeRoamMode || mHostConnection.getState() != NetConnection::State::CONNECTED)
+		return;
+
+	PlayerAvatarStatePacket packet;
+	packet.mPlayerIndex = 0;	// Host stamps our authoritative slot index before relaying
+	packet.mCharacter = state.mCharacter;
+	packet.mZoneAndAct = state.mZoneAndAct;
+	packet.mFrameCounter = state.mFrameCounter;
+	packet.mPosX = state.mPosX;
+	packet.mPosY = state.mPosY;
+	packet.mSprite = state.mSprite;
+	packet.mRotation = state.mRotation;
+	packet.mMoveDirection = state.mMoveDirection;
+	packet.mFlags = state.mFlags;
+
+	mHostConnection.sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
+}
+
+void NetplayClient::tickRemoteAvatars()
+{
+	for (int i = 0; i < MAX_PLAYERS; ++i)
+	{
+		if (mRemoteAvatars[i].mValid)
+		{
+			++mRemoteAvatars[i].mAgeFrames;
+			if (mRemoteAvatars[i].mAgeFrames > 300)
+			{
+				mRemoteAvatars[i] = netplay_mp::AvatarState();
+			}
+		}
+	}
 }
 
 uint64 NetplayClient::computeSessionID() const
@@ -179,6 +232,9 @@ bool NetplayClient::onReceivedGameServerPacket(ReceivedPacketEvaluation& evaluat
 
 bool NetplayClient::canBeginNextFrame(uint32 frameNumber)
 {
+	if (mFreeRoamMode)
+		return true;
+
 	if (mHostPaused)
 		return false;
 
@@ -203,7 +259,7 @@ bool NetplayClient::canBeginNextFrame(uint32 frameNumber)
 
 void NetplayClient::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 {
-	if (mHostConnection.getState() != NetConnection::State::CONNECTED)
+	if (mFreeRoamMode || mHostConnection.getState() != NetConnection::State::CONNECTED)
 		return;
 
 	// Save redundant history of local inputs so Wi-Fi/4G packet loss doesn't drop button presses
@@ -350,6 +406,31 @@ bool NetplayClient::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 
 			return true;
 		}
+
+		case PlayerAvatarStatePacket::PACKET_TYPE:
+		{
+			PlayerAvatarStatePacket packet;
+			if (!evaluation.readPacket(packet))
+				return false;
+
+			if (packet.mPlayerIndex < MAX_PLAYERS)
+			{
+				netplay_mp::AvatarState& avatar = mRemoteAvatars[packet.mPlayerIndex];
+				avatar.mValid = true;
+				avatar.mPlayerIndex = packet.mPlayerIndex;
+				avatar.mCharacter = packet.mCharacter;
+				avatar.mZoneAndAct = packet.mZoneAndAct;
+				avatar.mFrameCounter = packet.mFrameCounter;
+				avatar.mPosX = packet.mPosX;
+				avatar.mPosY = packet.mPosY;
+				avatar.mSprite = packet.mSprite;
+				avatar.mRotation = packet.mRotation;
+				avatar.mMoveDirection = packet.mMoveDirection;
+				avatar.mFlags = packet.mFlags;
+				avatar.mAgeFrames = 0;
+			}
+			return true;
+		}
 	}
 
 	return false;
@@ -410,6 +491,7 @@ void NetplayClient::startGame(const StartGamePacket& packet)
 	mNextFrameNumber = packet.mFirstFrameNumber;
 	mNicknameDirty = true;
 
+	mFreeRoamMode = false;
 	mState = State::GAME_RUNNING;
 
 	EngineMain::getDelegate().onStartNetplayGame(false);
