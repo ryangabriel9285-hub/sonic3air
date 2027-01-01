@@ -440,7 +440,6 @@ void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 		mNicknamesDirty = false;
 	}
 
-	const NetConnection::SendFlags sendFlags = (frameNumber < 3) ? NetConnection::SendFlags::NONE : NetConnection::SendFlags::UNRELIABLE;
 	for (PlayerConnection* playerConnection : activeConnections)
 	{
 		packet.mLastClientReceivedFrame = playerConnection->mLastReceivedFrameNumber;
@@ -448,7 +447,10 @@ void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 			? static_cast<int>(frameNumber - playerConnection->mLastReceivedFrameNumber)
 			: 0;
 
-		playerConnection->sendPacket(packet, sendFlags);
+		if (frameNumber < 3)
+			playerConnection->sendPacket(packet, NetConnection::SendFlags::NONE);
+		else
+			playerConnection->sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
 	}
 }
 
