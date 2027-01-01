@@ -33,6 +33,7 @@ namespace netplay_mp
 	static const uint8 AVATAR_FLAG_PRIORITY       = 0x04;
 	static const uint8 AVATAR_FLAG_LAYER          = 0x08;
 	static const uint8 AVATAR_FLAG_ACT_TRANSITION = 0x10;
+	static const uint8 AVATAR_FLAG_HAS_NICKNAME   = 0x20;
 
 	struct AvatarState
 	{
@@ -267,6 +268,7 @@ struct PlayerAvatarStatePacket : public highlevel::PacketBase
 	uint8 mRotation = 0;
 	uint8 mMoveDirection = 0;
 	uint8 mFlags = 0;
+	std::string mNickname;
 
 	virtual void serializeContent(VectorBinarySerializer& serializer, uint8 protocolVersion) override
 	{
@@ -284,6 +286,12 @@ struct PlayerAvatarStatePacket : public highlevel::PacketBase
 		if (serializer.isReading() && mPlayerIndex >= netplay_mp::MAX_PLAYERS_LIMIT)
 		{
 			serializer.setError();
+			return;
+		}
+
+		if ((mFlags & netplay_mp::AVATAR_FLAG_HAS_NICKNAME) != 0)
+		{
+			netplay_mp::serializeStringSafe(serializer, mNickname);
 		}
 	}
 };

@@ -92,7 +92,12 @@ void NetplayClient::sendLocalAvatarState(const netplay_mp::AvatarState& state, b
 	packet.mSprite = state.mSprite;
 	packet.mRotation = state.mRotation;
 	packet.mMoveDirection = state.mMoveDirection;
-	packet.mFlags = state.mFlags;
+	packet.mFlags = static_cast<uint8>(state.mFlags & ~netplay_mp::AVATAR_FLAG_HAS_NICKNAME);
+	if (reliable && !mLocalNickname.empty())
+	{
+		packet.mFlags |= netplay_mp::AVATAR_FLAG_HAS_NICKNAME;
+		packet.mNickname = mLocalNickname;
+	}
 
 	if (reliable)
 		mHostConnection.sendPacket(packet, NetConnection::SendFlags::NONE);
@@ -433,6 +438,11 @@ bool NetplayClient::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 				avatar.mFlags = packet.mFlags;
 				avatar.mAgeFrames = 0;
 				++mAvatarPacketsReceived;
+
+				if ((packet.mFlags & netplay_mp::AVATAR_FLAG_HAS_NICKNAME) != 0 && !packet.mNickname.empty())
+				{
+					mPlayerNicknames[packet.mPlayerIndex] = packet.mNickname;
+				}
 			}
 			return true;
 		}

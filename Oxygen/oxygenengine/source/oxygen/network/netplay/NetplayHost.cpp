@@ -124,7 +124,12 @@ void NetplayHost::sendLocalAvatarState(const netplay_mp::AvatarState& state, boo
 	packet.mSprite = state.mSprite;
 	packet.mRotation = state.mRotation;
 	packet.mMoveDirection = state.mMoveDirection;
-	packet.mFlags = state.mFlags;
+	packet.mFlags = static_cast<uint8>(state.mFlags & ~netplay_mp::AVATAR_FLAG_HAS_NICKNAME);
+	if (reliable && !mLocalNickname.empty())
+	{
+		packet.mFlags |= netplay_mp::AVATAR_FLAG_HAS_NICKNAME;
+		packet.mNickname = mLocalNickname;
+	}
 
 	for (PlayerConnection* connection : mPlayerConnections)
 	{
@@ -599,13 +604,23 @@ bool NetplayHost::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 				avatar.mAgeFrames = 0;
 				++mAvatarPacketsReceived;
 
+				const bool hasNick = ((packet.mFlags & netplay_mp::AVATAR_FLAG_HAS_NICKNAME) != 0 && !packet.mNickname.empty());
+				if (hasNick)
+				{
+					connection.mNickname = packet.mNickname;
+					mPlayerNicknames[connection.mPlayerIndex] = packet.mNickname;
+				}
+
 				// Stamp authoritative slot index and relay to all other connected clients
 				packet.mPlayerIndex = connection.mPlayerIndex;
 				for (PlayerConnection* other : mPlayerConnections)
 				{
 					if (other != nullptr && other != &connection && other->getState() == NetConnection::State::CONNECTED)
 					{
-						other->sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
+						if (hasNick)
+							other->sendPacket(packet, NetConnection::SendFlags::NONE);
+						else
+							other->sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
 					}
 				}
 			}
