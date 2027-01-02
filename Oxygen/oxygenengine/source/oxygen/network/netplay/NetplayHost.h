@@ -21,14 +21,14 @@ class NetplayManager;
 class NetplayHost
 {
 public:
-	static const int MAX_PLAYERS = 4;
+	static const int MAX_PLAYERS = 3;	// P1 Host, P2 Client, P3 Client (ou Knuckles IA em 2P)
 
 	enum class HostState
 	{
-		NONE,				// Idle, but reacting to direct connections
-		CONNECT_TO_SERVER,	// Waiting for a game server connection
-		REGISTERED,			// Sent registration to game server, now waiting for a client to join with a "ConnectToNetplayPacket"
-		GAME_RUNNING,		// Game is running
+		NONE,				// Idle / Wi-Fi LAN waiting for players
+		CONNECT_TO_SERVER,	// Unused (kept for ABI compatibility with NetplayManager)
+		REGISTERED,			// Unused
+		GAME_RUNNING,		// Lockstep match running
 		FAILED
 	};
 
@@ -47,7 +47,8 @@ public:
 		uint32 mLastReceivedFrameNumber = 0;
 		uint16 mLastReceivedInput = 0;
 		int mCurrentLatency = 0;
-		std::string mNickname;
+		bool mModsVerified = false;
+		bool mModCheckRejected = false;
 	};
 
 	struct InputFrame
@@ -62,22 +63,16 @@ public:
 	inline HostState getHostState() const  { return mHostState; }
 	inline const std::vector<PlayerConnection*>& getPlayerConnections() const  { return mPlayerConnections; }
 
-	void setRoomCode(std::string_view roomCode);
-	void setLocalNickname(std::string_view nickname);
 	void setGameplayPaused(bool paused);
-	void setDirectLanMode(bool enabled);
-	inline bool isDirectLanMode() const { return mDirectLanMode; }
-	void setFreeRoamMode(bool enabled);
-	inline bool isFreeRoamMode() const { return mFreeRoamMode; }
+	void setSelectedGameMode(uint8 gameMode);
+	inline uint8 getSelectedGameMode() const { return mSelectedGameMode; }
 	int getConnectedClientCount() const;
+	int getPendingClientCount() const;
 	inline const std::string& getFailReason() const { return mFailReason; }
-	const std::string& getPlayerNickname(int playerIndex) const;
-	const netplay_mp::AvatarState& getRemoteAvatar(int playerIndex) const;
-	void sendLocalAvatarState(const netplay_mp::AvatarState& state, bool reliable = false);
-	void tickRemoteAvatars();
-	inline uint32 getAvatarPacketsReceived() const { return mAvatarPacketsReceived; }
+	inline const std::string& getLastModMismatchText() const { return mLastModMismatchText; }
 	uint64 getSessionID() const { return mSessionID; }
 
+	// Kept as no-op stub so NetplayManager.cpp compiles without modification
 	void registerAtServer();
 
 	NetConnection* createNetConnection(const SocketAddress& senderAddress);
@@ -86,7 +81,7 @@ public:
 	void updateConnection(float deltaSeconds);
 	bool onReceivedGameServerPacket(ReceivedPacketEvaluation& evaluation);
 
-	void startGame();
+	void startGame(uint8 gameMode = netplay_mp::GAME_MODE_NORMAL);
 
 	void onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber);
 	bool onReceivedPacket(ReceivedPacketEvaluation& evaluation);
@@ -96,31 +91,21 @@ public:
 private:
 	uint8 findFreePlayerIndex() const;
 	uint64 computeSessionID() const;
-	void rebuildNicknameList(std::vector<std::string>& outNicknames) const;
-	void sendPunchthroughPacket(ConnectingPlayer& player);
 
 private:
 	ConnectionManager& mConnectionManager;
 	NetplayManager& mNetplayManager;
 	HostState mHostState = HostState::NONE;
 
-	network::RegisterForNetplayRequest mRegistrationRequest;
 	uint64 mSessionID = 0;
-	std::string mRoomCode = "SALA-MP-01";
-	std::string mLocalNickname = "Player";
-	std::string mPlayerNicknames[MAX_PLAYERS];
+	uint8 mSelectedGameMode = netplay_mp::GAME_MODE_NORMAL;
 	std::string mFailReason;
-	float mServerConnectTimer = 0.0f;
-	bool mDirectLanMode = false;
-	bool mFreeRoamMode = true;
+	std::string mLastModMismatchText;
 	bool mIsPaused = false;
-	bool mNicknamesDirty = true;
 
-	netplay_mp::AvatarState mRemoteAvatars[MAX_PLAYERS];
-	uint32 mAvatarPacketsReceived = 0;
-	std::vector<ConnectingPlayer> mConnectingPlayers;
 	std::vector<PlayerConnection*> mPlayerConnections;
 	std::deque<InputFrame> mInputHistory;
+	float mLobbyBroadcastTimer = 0.0f;
 
 	uint32 mInputChecksum = 0;
 	uint32 mRegularInputChecksum = 0;

@@ -9,52 +9,51 @@
 #include "oxygen/pch.h"
 #include "oxygen/network/netplay/NetplayHost.h"
 #include "oxygen/network/netplay/NetplayManager.h"
-#include "oxygen/network/EngineServerClient.h"
 #include "oxygen/application/Application.h"
 #include "oxygen/application/input/ControlsIn.h"
+#include "oxygen/engine/modding/ModManager.h"
 #include "oxygen/simulation/Simulation.h"
 #include "oxygen/simulation/SimulationState.h"
+
+
+namespace
+{
+	void collectLocalActiveMods(std::vector<netplay_mp::ModEntry>& outMods)
+	{
+		outMods.clear();
+		const std::vector<Mod*>& activeMods = ModManager::instance().getActiveMods();
+		for (const Mod* mod : activeMods)
+		{
+			if (mod == nullptr)
+				continue;
+			netplay_mp::ModEntry entry;
+			entry.mId = mod->mUniqueID.empty() ? mod->mDirectoryName : mod->mUniqueID;
+			if (entry.mId.empty())
+				continue;
+			entry.mVersion = mod->mModVersion;
+			entry.mDisplayName = mod->mDisplayName.empty() ? entry.mId : mod->mDisplayName;
+			outMods.push_back(entry);
+		}
+		netplay_mp::sortAndNormalizeModList(outMods);
+	}
+}
 
 
 NetplayHost::NetplayHost(ConnectionManager& connectionManager, NetplayManager& netplayManager) :
 	mConnectionManager(connectionManager),
 	mNetplayManager(netplayManager)
 {
-	mRoomCode = "SALA-MP-01";
-	mLocalNickname = "Player";
-	mPlayerNicknames[0] = mLocalNickname;
 	mSessionID = computeSessionID();
 }
 
 NetplayHost::~NetplayHost()
 {
-	if (mHostState == HostState::GAME_RUNNING)
+	for (PlayerConnection* connection : mPlayerConnections)
 	{
-		EngineMain::getDelegate().onStopNetplayGame(false);
-	}
-
-	// Destroy all connections to clients
-	for (size_t k = 0; k < mPlayerConnections.size(); ++k)
-	{
-		mPlayerConnections[k]->clear();
-		delete mPlayerConnections[k];
+		if (connection != nullptr)
+			connection->clear();
 	}
 	mPlayerConnections.clear();
-}
-
-void NetplayHost::setRoomCode(std::string_view roomCode)
-{
-	mRoomCode = std::string(roomCode.substr(0, 32));
-	mSessionID = computeSessionID();
-}
-
-void NetplayHost::setLocalNickname(std::string_view nickname)
-{
-	mLocalNickname = std::string(nickname.substr(0, netplay_mp::MAX_NICKNAME_LENGTH));
-	if (mLocalNickname.empty())
-		mLocalNickname = "Host";
-	mPlayerNicknames[0] = mLocalNickname;
-	mNicknamesDirty = true;
 }
 
 void NetplayHost::setGameplayPaused(bool paused)
@@ -62,22 +61,11 @@ void NetplayHost::setGameplayPaused(bool paused)
 	mIsPaused = paused;
 }
 
-void NetplayHost::setDirectLanMode(bool enabled)
+void NetplayHost::setSelectedGameMode(uint8 gameMode)
 {
-	mDirectLanMode = enabled;
-	mFailReason.clear();
-	mServerConnectTimer = 0.0f;
-}
-
-void NetplayHost::setFreeRoamMode(bool enabled)
-{
-	mFreeRoamMode = enabled;
-	if (enabled)
-	{
-		mAvatarPacketsReceived = 0;
-		for (int i = 0; i < MAX_PLAYERS; ++i)
-			mRemoteAvatars[i] = netplay_mp::AvatarState();
-	}
+	mSelectedGameMode = (gameMode == netplay_mp::GAME_MODE_COMPETITION)
+		? netplay_mp::GAME_MODE_COMPETITION
+		: netplay_mp::GAME_MODE_NORMAL;
 }
 
 int NetplayHost::getConnectedClientCount() const
@@ -85,304 +73,144 @@ int NetplayHost::getConnectedClientCount() const
 	int count = 0;
 	for (const PlayerConnection* connection : mPlayerConnections)
 	{
-		if (connection != nullptr && connection->getState() == NetConnection::State::CONNECTED)
-		{
+		if (connection != nullptr && connection->getState() == NetConnection::State::CONNECTED && connection->mModsVerified && !connection->mModCheckRejected)
 			++count;
-		}
 	}
 	return count;
 }
 
-const std::string& NetplayHost::getPlayerNickname(int playerIndex) const
+int NetplayHost::getPendingClientCount() const
 {
-	static const std::string EMPTY_STRING;
-	if (playerIndex < 0 || playerIndex >= MAX_PLAYERS)
-		return EMPTY_STRING;
-	return mPlayerNicknames[playerIndex];
-}
-
-const netplay_mp::AvatarState& NetplayHost::getRemoteAvatar(int playerIndex) const
-{
-	static const netplay_mp::AvatarState EMPTY_AVATAR;
-	if (playerIndex < 0 || playerIndex >= MAX_PLAYERS)
-		return EMPTY_AVATAR;
-	return mRemoteAvatars[playerIndex];
-}
-
-void NetplayHost::sendLocalAvatarState(const netplay_mp::AvatarState& state, bool reliable)
-{
-	if (!mFreeRoamMode)
-		return;
-
-	PlayerAvatarStatePacket packet;
-	packet.mPlayerIndex = 0;
-	packet.mCharacter = state.mCharacter;
-	packet.mZoneAndAct = state.mZoneAndAct;
-	packet.mFrameCounter = state.mFrameCounter;
-	packet.mPosX = state.mPosX;
-	packet.mPosY = state.mPosY;
-	packet.mSprite = state.mSprite;
-	packet.mRotation = state.mRotation;
-	packet.mMoveDirection = state.mMoveDirection;
-	packet.mFlags = static_cast<uint8>(state.mFlags & ~netplay_mp::AVATAR_FLAG_HAS_NICKNAME);
-	if (reliable && !mLocalNickname.empty())
+	int count = 0;
+	for (const PlayerConnection* connection : mPlayerConnections)
 	{
-		packet.mFlags |= netplay_mp::AVATAR_FLAG_HAS_NICKNAME;
-		packet.mNickname = mLocalNickname;
+		if (connection == nullptr || connection->mModCheckRejected)
+			continue;
+		const NetConnection::State state = connection->getState();
+		if (state == NetConnection::State::DISCONNECTED || state == NetConnection::State::EMPTY)
+			continue;
+		if (state != NetConnection::State::CONNECTED || !connection->mModsVerified)
+			++count;
 	}
-
-	for (PlayerConnection* connection : mPlayerConnections)
-	{
-		if (connection != nullptr && connection->getState() == NetConnection::State::CONNECTED)
-		{
-			if (reliable)
-				connection->sendPacket(packet, NetConnection::SendFlags::NONE);
-			else
-				connection->sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
-		}
-	}
-}
-
-void NetplayHost::tickRemoteAvatars()
-{
-	for (int i = 1; i < MAX_PLAYERS; ++i)
-	{
-		if (mRemoteAvatars[i].mValid)
-		{
-			++mRemoteAvatars[i].mAgeFrames;
-			if (mRemoteAvatars[i].mAgeFrames > 1800)
-			{
-				mRemoteAvatars[i] = netplay_mp::AvatarState();
-			}
-		}
-	}
-}
-
-void NetplayHost::registerAtServer()
-{
-	mDirectLanMode = false;
-	mFailReason.clear();
-	mServerConnectTimer = 0.0f;
-	EngineServerClient::instance().connectToServer();
-	mHostState = HostState::CONNECT_TO_SERVER;
+	return count;
 }
 
 uint8 NetplayHost::findFreePlayerIndex() const
 {
-	bool used[MAX_PLAYERS] = { true, false, false, false };	// Slot 0 belongs to the host
-	for (const PlayerConnection* existing : mPlayerConnections)
+	bool used[MAX_PLAYERS] = { false };
+	used[0] = true;	// Host is always Player 1
+
+	for (const PlayerConnection* connection : mPlayerConnections)
 	{
-		if (existing != nullptr && existing->mPlayerIndex < MAX_PLAYERS)
-			used[existing->mPlayerIndex] = true;
+		if (connection == nullptr || connection->mModCheckRejected)
+			continue;
+		const NetConnection::State state = connection->getState();
+		if (state == NetConnection::State::DISCONNECTED || state == NetConnection::State::EMPTY)
+			continue;
+		if (connection->mPlayerIndex < MAX_PLAYERS)
+			used[connection->mPlayerIndex] = true;
 	}
-	for (uint8 idx = 1; idx < MAX_PLAYERS; ++idx)
+
+	for (uint8 i = 1; i < MAX_PLAYERS; ++i)
 	{
-		if (!used[idx])
-			return idx;
+		if (!used[i])
+			return i;
 	}
 	return 0xff;
 }
 
 uint64 NetplayHost::computeSessionID() const
 {
-	std::string seed = "s3air-mp-room-" + mRoomCode;
-	uint64 hash = rmx::getMurmur2_64(seed);
-	if (hash == 0)
-		hash = 0x12345;
-	return hash;
+	uint64 hash = rmx::startFNV1a_64();
+	const uint64 nowMs = static_cast<uint64>(SDL_GetTicks64());
+	hash = rmx::addToFNV1a_64(hash, reinterpret_cast<const uint8*>(&nowMs), sizeof(nowMs));
+	return (hash == 0) ? 1 : hash;
 }
 
-void NetplayHost::rebuildNicknameList(std::vector<std::string>& outNicknames) const
+void NetplayHost::registerAtServer()
 {
-	outNicknames.assign(MAX_PLAYERS, std::string());
-	outNicknames[0] = mLocalNickname;
-	for (const PlayerConnection* connection : mPlayerConnections)
-	{
-		if (connection != nullptr && connection->mPlayerIndex > 0 && connection->mPlayerIndex < MAX_PLAYERS)
-		{
-			outNicknames[connection->mPlayerIndex] = connection->mNickname.empty()
-				? ("Player " + std::to_string(connection->mPlayerIndex + 1))
-				: connection->mNickname;
-		}
-	}
+	// Servers removed: Wi-Fi / LAN only mode
+	mFailReason = "Apenas Wi-Fi / LAN ativado";
 }
 
 NetConnection* NetplayHost::createNetConnection(const SocketAddress& senderAddress)
 {
-	// Remove from connecting players
-	for (size_t k = 0; k < mConnectingPlayers.size(); ++k)
-	{
-		const ConnectingPlayer& player = mConnectingPlayers[k];
-		if (player.mRemoteAddress == senderAddress)
-		{
-			mConnectingPlayers.erase(mConnectingPlayers.begin() + k);
-			break;
-		}
-	}
+	(void)senderAddress;
 
-	const uint8 freeSlot = findFreePlayerIndex();
-	if (freeSlot >= MAX_PLAYERS)
-	{
-		// Lobby full
-		return nullptr;
-	}
+	const uint8 playerIndex = findFreePlayerIndex();
+	if (playerIndex == 0xff)
+		return nullptr;	// Room full (max 3 players)
 
 	PlayerConnection* connection = new PlayerConnection();
-	connection->mPlayerIndex = freeSlot;
-	connection->mNickname = "Player " + std::to_string(freeSlot + 1);
-	mPlayerNicknames[freeSlot] = connection->mNickname;
-	mNicknamesDirty = true;
-
+	connection->mPlayerIndex = playerIndex;
 	mPlayerConnections.push_back(connection);
+
+	// Do NOT auto-start here: wait for Host to press INICIAR PARTIDA in Multiplayer menu
 	return connection;
 }
 
 void NetplayHost::destroyNetConnection(NetConnection& connection)
 {
-	for (PlayerConnection* playerConnection : mPlayerConnections)
+	PlayerConnection& playerConnection = static_cast<PlayerConnection&>(connection);
+	for (size_t i = 0; i < mPlayerConnections.size(); ++i)
 	{
-		if (playerConnection == &connection)
+		if (mPlayerConnections[i] == &playerConnection)
 		{
-			if (playerConnection->mPlayerIndex > 0 && playerConnection->mPlayerIndex < MAX_PLAYERS)
-			{
-				mPlayerNicknames[playerConnection->mPlayerIndex].clear();
-				mRemoteAvatars[playerConnection->mPlayerIndex] = netplay_mp::AvatarState();
-				mNicknamesDirty = true;
-			}
+			mPlayerConnections.erase(mPlayerConnections.begin() + i);
 			break;
 		}
 	}
-	vectorRemoveAll(mPlayerConnections, &connection);
 }
 
 void NetplayHost::updateConnection(float deltaSeconds)
 {
-	EngineServerClient& engineServerClient = EngineServerClient::instance();
+	if (mHostState == HostState::GAME_RUNNING)
+		return;
 
-	switch (mHostState)
+	mLobbyBroadcastTimer += deltaSeconds;
+	if (mLobbyBroadcastTimer >= 0.5f)
 	{
-		case HostState::NONE:
+		mLobbyBroadcastTimer = 0.0f;
+
+		const int totalPlayers = std::min<int>(MAX_PLAYERS, 1 + getConnectedClientCount());
+		LobbyStatusPacket statusPacket;
+		statusPacket.mConnectedPlayers = static_cast<uint8>(totalPlayers);
+		statusPacket.mGameMode = mSelectedGameMode;
+
+		for (PlayerConnection* connection : mPlayerConnections)
 		{
-			// Direct Wi-Fi / LAN mode stays in HostState::NONE until a client completes the handshake
-			if (!mFreeRoamMode && getConnectedClientCount() > 0)
+			if (connection != nullptr && connection->getState() == NetConnection::State::CONNECTED && connection->mModsVerified && !connection->mModCheckRejected)
 			{
-				startGame();
+				connection->sendPacket(statusPacket, NetConnection::SendFlags::UNRELIABLE);
 			}
-			break;
-		}
-
-		case HostState::CONNECT_TO_SERVER:
-		{
-			mServerConnectTimer += deltaSeconds;
-			engineServerClient.connectToServer();
-
-			if (mServerConnectTimer >= 12.0f)
-			{
-				mFailReason = "Servidor indisponivel (use WI-FI/LAN)";
-				mHostState = HostState::FAILED;
-				break;
-			}
-
-			if (!engineServerClient.hasReceivedServerFeatures() || mNetplayManager.getExternalAddressQuery().mOwnExternalIP.empty())
-				break;
-
-			mRegistrationRequest = network::RegisterForNetplayRequest();
-			mRegistrationRequest.mQuery.mIsHost = true;
-			mRegistrationRequest.mQuery.mSessionID = mSessionID;
-			mRegistrationRequest.mQuery.mGameSocketExternalIP = mNetplayManager.getExternalAddressQuery().mOwnExternalIP;
-			mRegistrationRequest.mQuery.mGameSocketExternalPort = mNetplayManager.getExternalAddressQuery().mOwnExternalPort;
-			engineServerClient.getServerConnection().sendRequest(mRegistrationRequest);
-
-			mServerConnectTimer = 0.0f;
-			mHostState = HostState::REGISTERED;
-			break;
-		}
-
-		case HostState::REGISTERED:
-		{
-			if (mRegistrationRequest.hasResponse())
-			{
-				if (!mRegistrationRequest.mResponse.mSuccess)
-				{
-					mFailReason = "Servidor recusou a sala (use WI-FI/LAN)";
-					mHostState = HostState::FAILED;
-					break;
-				}
-			}
-
-			if (!mFreeRoamMode && getConnectedClientCount() > 0)
-			{
-				startGame();
-			}
-			break;
-		}
-
-		default:
-			break;
-	}
-
-	// Update connecting players
-	for (size_t k = 0; k < mConnectingPlayers.size(); ++k)
-	{
-		ConnectingPlayer& player = mConnectingPlayers[k];
-		player.mSendTimer += deltaSeconds;
-		if (player.mSendTimer < 0.1f)
-			continue;
-
-		if (player.mSentPackets < 20)
-		{
-			sendPunchthroughPacket(player);
-		}
-		else
-		{
-			mConnectingPlayers.erase(mConnectingPlayers.begin() + k);
-			--k;
 		}
 	}
 }
 
 bool NetplayHost::onReceivedGameServerPacket(ReceivedPacketEvaluation& evaluation)
 {
-	switch (evaluation.mPacketType)
-	{
-		case network::ConnectToNetplayPacket::PACKET_TYPE:
-		{
-			network::ConnectToNetplayPacket packet;
-			if (!evaluation.readPacket(packet))
-				return false;
-
-			switch (packet.mConnectionType)
-			{
-				case network::NetplayConnectionType::PUNCHTHROUGH:
-				{
-					ConnectingPlayer& player = vectorAdd(mConnectingPlayers);
-					player.mRemoteAddress = SocketAddress(packet.mConnectToIP, packet.mConnectToPort);
-					player.mSessionID = packet.mSessionID;
-
-					sendPunchthroughPacket(player);
-					break;
-				}
-
-				default:
-					break;
-			}
-
-			return true;
-		}
-	}
-
+	(void)evaluation;
 	return false;
 }
 
-void NetplayHost::startGame()
+void NetplayHost::startGame(uint8 gameMode)
 {
+	mSelectedGameMode = (gameMode == netplay_mp::GAME_MODE_COMPETITION)
+		? netplay_mp::GAME_MODE_COMPETITION
+		: netplay_mp::GAME_MODE_NORMAL;
+
+	std::vector<netplay_mp::ModEntry> hostMods;
+	collectLocalActiveMods(hostMods);
+	const uint64 hostModsHash = netplay_mp::computeModsHash(hostMods);
+
 	StartGamePacket packet;
 	{
 		packet.mGameBuildVersion = EngineMain::getDelegate().getAppMetaData().mBuildVersionNumber;
 		packet.mTransferMode = 0;
-		packet.mGameMode = 0;
+		packet.mGameMode = mSelectedGameMode;
 		packet.mFirstFrameNumber = 0;
 		packet.mSessionID = mSessionID;
+		packet.mModsHash = hostModsHash;
 
 		const uint64* rngState = Application::instance().getSimulation().getSimulationState().getRandomNumberGenerator().accessState();
 		for (int k = 0; k < 4; ++k)
@@ -390,20 +218,22 @@ void NetplayHost::startGame()
 
 		VectorBinarySerializer serializer(false, packet.mSerializedGameSettings);
 		EngineMain::getDelegate().serializeGameSettings(serializer);
-
-		rebuildNicknameList(packet.mPlayerNicknames);
 	}
 
 	for (PlayerConnection* connection : mPlayerConnections)
 	{
-		connection->sendPacket(packet, NetConnection::SendFlags::NONE, &connection->mStartGamePacketID);
+		if (connection != nullptr && connection->getState() == NetConnection::State::CONNECTED && connection->mModsVerified && !connection->mModCheckRejected)
+		{
+			connection->mLastReceivedFrameNumber = 0;
+			connection->mLastReceivedInput = 0;
+			connection->sendPacket(packet, NetConnection::SendFlags::NONE, &connection->mStartGamePacketID);
+		}
 	}
 
 	mInputHistory.clear();
 	mInputChecksum = rmx::startFNV1a_32();
 	mRegularInputChecksum = mInputChecksum;
 	mRegularChecksumFrameNumber = 0;
-	mNicknamesDirty = true;
 
 	mHostState = HostState::GAME_RUNNING;
 
@@ -412,7 +242,7 @@ void NetplayHost::startGame()
 
 void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 {
-	if (mFreeRoamMode || mHostState != HostState::GAME_RUNNING)
+	if (mHostState != HostState::GAME_RUNNING)
 		return;
 
 	std::vector<PlayerConnection*> activeConnections;
@@ -421,27 +251,27 @@ void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 		if (playerConnection == nullptr)
 			continue;
 
-		if (playerConnection->getState() == NetConnection::State::CONNECTED)
+		if (playerConnection->getState() == NetConnection::State::CONNECTED && playerConnection->mModsVerified && !playerConnection->mModCheckRejected)
 		{
 			activeConnections.push_back(playerConnection);
 		}
 		else if (playerConnection->mPlayerIndex > 0 && playerConnection->mPlayerIndex < MAX_PLAYERS)
 		{
 			// Never call destroyNetConnection directly here: ConnectionManager owns its lifetime.
-			// Just zero stale inputs so the character stays safe until ConnectionManager cleans it up.
+			// Zero stale inputs so disconnected slot stays safe until ConnectionManager cleans it up.
 			playerConnection->mLastReceivedInput = 0;
 		}
 	}
 
-	// Add new frame to the history
+	// Add new frame to the history (always 3 slots: P1 Host, P2 Client, P3 Client or 0 for Knuckles AI)
 	{
 		mInputHistory.emplace_back();
 		InputFrame& newInputFrame = mInputHistory.back();
 
-		// Host's local input (player 1)
+		// Host's local input (Player 1)
 		newInputFrame.mInputsByPlayer[0] = controlsIn.getInputFromController(0);
 
-		// Last received input from each active client
+		// Last received input from each active client (slots 1 and 2)
 		for (PlayerConnection* playerConnection : activeConnections)
 		{
 			if (playerConnection->mPlayerIndex > 0 && playerConnection->mPlayerIndex < MAX_PLAYERS)
@@ -461,7 +291,7 @@ void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 			mInputHistory.pop_front();
 	}
 
-	// Apply input locally
+	// Apply synchronized 3-player inputs locally (Controller 2 = 0 when only 2P connected -> Knuckles AI runs deterministically!)
 	{
 		const InputFrame& inputFrame = mInputHistory.back();
 		controlsIn.injectInputs(inputFrame.mInputsByPlayer, MAX_PLAYERS);
@@ -502,13 +332,6 @@ void NetplayHost::onFrameUpdate(ControlsIn& controlsIn, uint32 frameNumber)
 		packet.mHostChecksumFrame = static_cast<uint32>(mRegularChecksumFrameNumber);
 	}
 
-	if (mNicknamesDirty || (frameNumber % 300) == 0)
-	{
-		packet.mPacketFlags |= netplay_mp::FLAG_HAS_NICKNAMES;
-		rebuildNicknameList(packet.mPlayerNicknames);
-		mNicknamesDirty = false;
-	}
-
 	for (PlayerConnection* playerConnection : activeConnections)
 	{
 		packet.mLastClientReceivedFrame = playerConnection->mLastReceivedFrameNumber;
@@ -535,23 +358,9 @@ bool NetplayHost::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 
 			PlayerConnection& connection = static_cast<PlayerConnection&>(evaluation.mConnection);
 
-			// Update client nickname when included
-			if ((packet.mPacketFlags & netplay_mp::FLAG_HAS_NICKNAMES) != 0 && !packet.mPlayerNickname.empty())
-			{
-				if (connection.mNickname != packet.mPlayerNickname)
-				{
-					connection.mNickname = packet.mPlayerNickname;
-					if (connection.mPlayerIndex > 0 && connection.mPlayerIndex < MAX_PLAYERS)
-					{
-						mPlayerNicknames[connection.mPlayerIndex] = connection.mNickname;
-						mNicknamesDirty = true;
-					}
-				}
-			}
-
 			if (!packet.mInputs.empty() && packet.mFrameNumber > connection.mLastReceivedFrameNumber)
 			{
-				// Backfill any missing frames into recent input history (helps with mobile packet loss)
+				// Backfill any missing frames into recent input history (helps with Wi-Fi packet loss)
 				const uint32 packetCount = static_cast<uint32>(packet.mInputs.size());
 				const uint32 packetStartFrame = (packet.mFrameNumber + 1 >= packetCount) ? (packet.mFrameNumber + 1 - packetCount) : 0;
 
@@ -580,51 +389,66 @@ bool NetplayHost::onReceivedPacket(ReceivedPacketEvaluation& evaluation)
 			return true;
 		}
 
-		case PlayerAvatarStatePacket::PACKET_TYPE:
+		case LobbyStatusPacket::PACKET_TYPE:
 		{
-			PlayerAvatarStatePacket packet;
+			LobbyStatusPacket packet;
+			if (!evaluation.readPacket(packet))
+				return false;
+
+			// Force an immediate broadcast back so client shows the latest room player count right away
+			mLobbyBroadcastTimer = 0.5f;
+			return true;
+		}
+
+		case ModCheckRequestPacket::PACKET_TYPE:
+		{
+			ModCheckRequestPacket packet;
 			if (!evaluation.readPacket(packet))
 				return false;
 
 			PlayerConnection& connection = static_cast<PlayerConnection&>(evaluation.mConnection);
-			if (connection.mPlayerIndex > 0 && connection.mPlayerIndex < MAX_PLAYERS)
+
+			std::vector<netplay_mp::ModEntry> hostMods;
+			collectLocalActiveMods(hostMods);
+			const uint64 hostModsHash = netplay_mp::computeModsHash(hostMods);
+
+			std::vector<netplay_mp::ModEntry> clientMods;
+			std::string reason;
+			bool accepted = false;
+
+			if (!netplay_mp::decodeModList(packet.mModListBytes, clientMods))
 			{
-				netplay_mp::AvatarState& avatar = mRemoteAvatars[connection.mPlayerIndex];
-				avatar.mValid = true;
-				avatar.mPlayerIndex = connection.mPlayerIndex;
-				avatar.mCharacter = packet.mCharacter;
-				avatar.mZoneAndAct = packet.mZoneAndAct;
-				avatar.mFrameCounter = packet.mFrameCounter;
-				avatar.mPosX = packet.mPosX;
-				avatar.mPosY = packet.mPosY;
-				avatar.mSprite = packet.mSprite;
-				avatar.mRotation = packet.mRotation;
-				avatar.mMoveDirection = packet.mMoveDirection;
-				avatar.mFlags = packet.mFlags;
-				avatar.mAgeFrames = 0;
-				++mAvatarPacketsReceived;
-
-				const bool hasNick = ((packet.mFlags & netplay_mp::AVATAR_FLAG_HAS_NICKNAME) != 0 && !packet.mNickname.empty());
-				if (hasNick)
-				{
-					connection.mNickname = packet.mNickname;
-					mPlayerNicknames[connection.mPlayerIndex] = packet.mNickname;
-				}
-
-				// Stamp authoritative slot index and relay to all other connected clients
-				packet.mPlayerIndex = connection.mPlayerIndex;
-				for (PlayerConnection* other : mPlayerConnections)
-				{
-					if (other != nullptr && other != &connection && other->getState() == NetConnection::State::CONNECTED)
-					{
-						if (hasNick)
-							other->sendPacket(packet, NetConnection::SendFlags::NONE);
-						else
-							other->sendPacket(packet, NetConnection::SendFlags::UNRELIABLE);
-					}
-				}
+				reason = "Lista de mods invalida";
+			}
+			else if (clientMods.size() != static_cast<size_t>(packet.mModCount))
+			{
+				reason = "Lista de mods incompleta";
+			}
+			else if (netplay_mp::compareModLists(hostMods, clientMods, reason))
+			{
+				accepted = (packet.mModsHash == hostModsHash);
+				if (!accepted)
+					reason = "Hash de mods diferente do Host";
 			}
 
+			connection.mModsVerified = accepted;
+			connection.mModCheckRejected = !accepted;
+			if (accepted)
+			{
+				mLastModMismatchText.clear();
+				mLobbyBroadcastTimer = 0.5f;
+			}
+			else
+			{
+				mLastModMismatchText = reason;
+			}
+
+			ModCheckResultPacket result;
+			result.mAccepted = accepted ? 1 : 0;
+			result.mHostModsHash = hostModsHash;
+			if (!reason.empty())
+				result.mReasonBytes.assign(reason.begin(), reason.end());
+			connection.sendPacket(result, NetConnection::SendFlags::NONE);
 			return true;
 		}
 	}
@@ -636,16 +460,4 @@ uint32 NetplayHost::getRegularInputChecksum(int& outFrameNumber) const
 {
 	outFrameNumber = mRegularChecksumFrameNumber;
 	return mRegularInputChecksum;
-}
-
-void NetplayHost::sendPunchthroughPacket(ConnectingPlayer& player)
-{
-	network::PunchthroughConnectionlessPacket punchthroughPacket;
-	punchthroughPacket.mQueryID = static_cast<uint32>(player.mSessionID);
-	punchthroughPacket.mSenderReceivedPackets = false;
-
-	mConnectionManager.sendConnectionlessLowLevelPacket(punchthroughPacket, player.mRemoteAddress, 0, 0);
-
-	++player.mSentPackets;
-	player.mSendTimer = 0.0f;
 }

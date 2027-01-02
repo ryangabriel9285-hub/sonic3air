@@ -22,17 +22,25 @@ struct StartGamePacket;
 class NetplayClient
 {
 public:
-	static inline const int MAX_PLAYERS = 4;	// Needs to be inline, or the Android build fails for some reason
+	static inline const int MAX_PLAYERS = 3;	// Needs to be inline, or the Android build fails
 
 	enum class State
 	{
 		NONE,				// Not started anything yet
-		CONNECT_TO_SERVER,	// Waiting for a game server connection
-		REGISTERED,			// Sent registration to game server, now waiting for a "ConnectToNetplayPacket"
-		CONNECT_TO_HOST,	// Waiting for connection to host
-		CONNECTED,			// Connection to host established
-		GAME_RUNNING,		// Game running
+		CONNECT_TO_SERVER,	// Unused (kept for compatibility)
+		REGISTERED,			// Unused
+		CONNECT_TO_HOST,	// Waiting for Wi-Fi / LAN connection to host
+		CONNECTED,			// Connected, waiting for Host to press INICIAR PARTIDA
+		GAME_RUNNING,		// Lockstep match running
 		FAILED
+	};
+
+	enum class ModCheckState
+	{
+		NONE,
+		CHECKING,
+		OK,
+		REJECTED
 	};
 
 	struct HostConnection : public NetConnection
@@ -45,6 +53,7 @@ public:
 	~NetplayClient();
 
 	inline State getState() const											{ return mState; }
+	inline ModCheckState getModCheckState() const							{ return mModCheckState; }
 	inline const HostConnection& getHostConnection() const					{ return mHostConnection; }
 	inline const SocketAddress& getReceivedPunchthroughPacketSender() const	{ return mReceivedPunchthroughPacketSender; }
 	inline int getCurrentLatency() const									{ return mCurrentLatency; }
@@ -52,17 +61,13 @@ public:
 	inline bool hasDesyncWarning() const									{ return mDesyncDetected; }
 	inline const std::string& getFailReason() const							{ return mFailReason; }
 	inline float getConnectTimer() const									{ return mConnectTimer; }
+	inline uint8 getGameMode() const										{ return mGameMode; }
+	inline int getLobbyConnectedPlayers() const								{ return mLobbyConnectedPlayers; }
+	inline uint8 getLobbyGameMode() const									{ return mLobbyGameMode; }
 
-	void setRoomCode(std::string_view roomCode);
-	void setLocalNickname(std::string_view nickname);
-	void setFreeRoamMode(bool enabled);
-	inline bool isFreeRoamMode() const { return mFreeRoamMode; }
-	const std::string& getPlayerNickname(int playerIndex) const;
-	const netplay_mp::AvatarState& getRemoteAvatar(int playerIndex) const;
-	void sendLocalAvatarState(const netplay_mp::AvatarState& state, bool reliable = false);
-	void tickRemoteAvatars();
-	inline uint32 getAvatarPacketsReceived() const { return mAvatarPacketsReceived; }
+	bool consumePendingGameStart(uint8& outGameMode);
 
+	// Kept as no-op stub so NetplayManager.cpp compiles without modification
 	void joinViaServer();
 	void connectDirectlyToHost(std::string_view ip, uint16 port);
 
@@ -83,7 +88,7 @@ private:
 	};
 
 private:
-	uint64 computeSessionID() const;
+	void sendModCheckRequest();
 	void startGame(const StartGamePacket& packet);
 
 private:
@@ -91,22 +96,23 @@ private:
 	NetplayManager& mNetplayManager;
 	HostConnection mHostConnection;
 	State mState = State::NONE;
+	ModCheckState mModCheckState = ModCheckState::NONE;
 
-	network::RegisterForNetplayRequest mRegistrationRequest;
 	SocketAddress mReceivedPunchthroughPacketSender;
 
-	std::string mRoomCode = "SALA-MP-01";
-	std::string mLocalNickname = "Player";
-	std::string mPlayerNicknames[MAX_PLAYERS];
 	std::string mFailReason;
 	float mConnectTimer = 0.0f;
-	bool mNicknameDirty = true;
-	bool mFreeRoamMode = true;
+	float mLobbyPingTimer = 0.0f;
+	float mModCheckTimer = 0.0f;
+	uint64 mLocalModsHash = 0;
+	bool mPendingDisconnect = false;
+	uint8 mGameMode = netplay_mp::GAME_MODE_NORMAL;
+	uint8 mLobbyGameMode = netplay_mp::GAME_MODE_NORMAL;
+	int mLobbyConnectedPlayers = 1;
+	bool mPendingGameStart = false;
 	bool mHostPaused = false;
 	bool mDesyncDetected = false;
 
-	netplay_mp::AvatarState mRemoteAvatars[MAX_PLAYERS];
-	uint32 mAvatarPacketsReceived = 0;
 	std::deque<uint16> mLocalInputHistory;
 	std::deque<ReceivedFrame> mReceivedFrames;
 	uint32 mNextFrameNumber = 0;
